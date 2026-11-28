@@ -57,10 +57,21 @@ fun AppNavigationGraph(
     ) {
         // Bottom bar destinations
         composable<HomeDestination> {
-            HomeScreen(
-                onScrolling = onScrolling,
-                navController = navController,
+androidx.compose.foundation.layout.Column {
+    androidx.compose.material3.Button(
+        onClick = {
+            navController.navigate(
+                com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
             )
+        },
+    ) {
+        androidx.compose.material3.Text("Listen Together / 공동 재생")
+    }
+    HomeScreen(
+        onScrolling = onScrolling,
+        navController = navController,
+    )
+}
         }
         composable<SearchDestination> {
             SearchScreen(

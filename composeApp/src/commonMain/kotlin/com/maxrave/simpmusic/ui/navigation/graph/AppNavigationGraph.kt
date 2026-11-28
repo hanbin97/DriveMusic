@@ -8,6 +8,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
@@ -70,6 +71,8 @@ fun AppNavigationGraph(
         composable<HomeDestination> {
             val driveVm = org.koin.compose.koinInject<com.maxrave.simpmusic.viewModel.SharedViewModel>()
             var driveId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+            val driveQueue by driveVm.driveQueue.collectAsState()
+            val driveStatus by driveVm.driveStatus.collectAsState()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -82,7 +85,9 @@ fun AppNavigationGraph(
                     "DriveMusic",
                     style = MaterialTheme.typography.headlineLarge
                 )
-                Text("DriveMusic playback test")
+                Text(driveStatus)
+                Text("Requests: ${driveQueue.size}")
+                OutlinedButton(onClick = { driveVm.stopDriveQueue() }) { Text("Stop and clear") }
                 androidx.compose.material3.OutlinedTextField(
                     value = driveId,
                     onValueChange = { driveId = it },
@@ -90,7 +95,7 @@ fun AppNavigationGraph(
                     singleLine = true,
                 )
                 Button(onClick = { driveVm.playDriveRequest(driveId.trim()) }, enabled = driveId.trim().matches(Regex("[A-Za-z0-9_-]{11}"))) {
-                    Text("Play request")
+                    Text("Add request")
                 }
 
                 Button(

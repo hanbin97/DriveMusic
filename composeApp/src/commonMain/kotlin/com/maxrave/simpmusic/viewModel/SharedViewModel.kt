@@ -999,25 +999,59 @@ class SharedViewModel(
     }
 
     // DriveMusic: finite single-track playback, without requesting radio recommendations.
+    private val _driveQueue = MutableStateFlow<List<String>>(emptyList())
+    val driveQueue = _driveQueue.asStateFlow()
+    private val _driveStatus = MutableStateFlow("Idle")
+    val driveStatus = _driveStatus.asStateFlow()
+    private var driveJob: Job? = null
+
     fun playDriveRequest(videoId: String) {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return
-        viewModelScope.launch {
-            val track = songRepository.getSongById(videoId).firstOrNull()?.toTrack()
-                ?: streamRepository.getFullMetadata(videoId).firstOrNull { it is Resource.Success }?.data
-                ?: return@launch
-            withContext(Dispatchers.Main) {
-                mediaPlayerHandler.clearMediaItems()
-                mediaPlayerHandler.setQueueData(
-                    QueueData.Data(
-                        listTracks = listOf(track),
-                        firstPlayedTrack = track,
-                        playlistName = "DriveMusic",
-                        continuation = null,
-                    ),
-                )
-                mediaPlayerHandler.addMediaItem(track.toGenericMediaItem(), playWhenReady = true)
+        _driveQueue.value = _driveQueue.value + videoId
+        if (driveJob?.isActive == true) return
+        driveJob = viewModelScope.launch(Dispatchers.Main) {
+            while (_driveQueue.value.isNotEmpty()) {
+                val id = _driveQueue.value.first()
+                _driveStatus.value = "Loading $id"
+                try {
+                    val track = kotlinx.coroutines.withTimeoutOrNull(30000L) {
+                        songRepository.getSongById(id).firstOrNull()?.toTrack()
+                            ?: streamRepository.getFullMetadata(id).firstOrNull { it is Resource.Success }?.data
+                    }
+                    if (track != null) {
+                        mediaPlayerHandler.clearMediaItems()
+                        mediaPlayerHandler.setQueueData(QueueData.Data(listTracks = listOf(track), firstPlayedTrack = track, playlistName = "DriveMusic"))
+                        mediaPlayerHandler.addMediaItem(track.toGenericMediaItem(), playWhenReady = true)
+                        val started = kotlinx.coroutines.withTimeoutOrNull(45000L) {
+                            mediaPlayerHandler.controlState.first { it.isPlaying }
+                        }
+                        if (started != null) {
+                            _driveStatus.value = "Playing ${track.title}"
+                            mediaPlayerHandler.simpleMediaState.first { it is SimpleMediaState.Ended }
+                        } else {
+                            mediaPlayerHandler.clearMediaItems()
+                            _driveStatus.value = "Playback timeout: $id"
+                        }
+                    } else {
+                        _driveStatus.value = "Metadata unavailable: $id"
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _driveStatus.value = "Failed: $id"
+                }
+                _driveQueue.value = _driveQueue.value.drop(1)
             }
+            _driveStatus.value = "Idle"
         }
+    }
+
+    fun stopDriveQueue() {
+        driveJob?.cancel()
+        driveJob = null
+        _driveQueue.value = emptyList()
+        mediaPlayerHandler.clearMediaItems()
+        _driveStatus.value = "Idle"
     }
 
     fun loadSharedMediaItem(videoId: String) {

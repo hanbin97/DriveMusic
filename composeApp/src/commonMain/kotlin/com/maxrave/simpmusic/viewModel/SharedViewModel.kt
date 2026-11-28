@@ -998,6 +998,28 @@ class SharedViewModel(
         }
     }
 
+    // DriveMusic: finite single-track playback, without requesting radio recommendations.
+    fun playDriveRequest(videoId: String) {
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return
+        viewModelScope.launch {
+            val track = songRepository.getSongById(videoId).firstOrNull()?.toTrack()
+                ?: streamRepository.getFullMetadata(videoId).firstOrNull { it is Resource.Success }?.data
+                ?: return@launch
+            withContext(Dispatchers.Main) {
+                mediaPlayerHandler.clearMediaItems()
+                mediaPlayerHandler.setQueueData(
+                    QueueData.Data(
+                        listTracks = listOf(track),
+                        firstPlayedTrack = track,
+                        playlistName = "DriveMusic",
+                        continuation = null,
+                    ),
+                )
+                mediaPlayerHandler.addMediaItem(track.toGenericMediaItem(), playWhenReady = true)
+            }
+        }
+    }
+
     fun loadSharedMediaItem(videoId: String) {
         viewModelScope.launch {
             val localSong = songRepository.getSongById(videoId).firstOrNull()

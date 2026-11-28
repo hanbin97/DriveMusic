@@ -3,10 +3,10 @@ name: DriveMusic SimpMusic migration check
 on:
   push:
     branches:
-      - migration/simpmusic
+      - test/drivemusic-device
   pull_request:
     branches:
-      - migration/simpmusic
+      - test/drivemusic-device
   workflow_dispatch:
 
 permissions:

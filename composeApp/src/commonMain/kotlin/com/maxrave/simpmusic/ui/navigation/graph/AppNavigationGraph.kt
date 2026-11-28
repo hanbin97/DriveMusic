@@ -8,6 +8,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -66,6 +68,8 @@ fun AppNavigationGraph(
     ) {
         // Bottom bar destinations
         composable<HomeDestination> {
+            val driveVm = org.koin.compose.koinInject<com.maxrave.simpmusic.viewModel.SharedViewModel>()
+            var driveId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -78,7 +82,16 @@ fun AppNavigationGraph(
                     "DriveMusic",
                     style = MaterialTheme.typography.headlineLarge
                 )
-                Text("차량용 음악 신청 플레이어")
+                Text("DriveMusic playback test")
+                androidx.compose.material3.OutlinedTextField(
+                    value = driveId,
+                    onValueChange = { driveId = it },
+                    label = { Text("YouTube video ID") },
+                    singleLine = true,
+                )
+                Button(onClick = { driveVm.playDriveRequest(driveId.trim()) }, enabled = driveId.trim().matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                    Text("Play request")
+                }
 
                 Button(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),

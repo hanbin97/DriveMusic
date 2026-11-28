@@ -26,6 +26,15 @@ import com.maxrave.simpmusic.ui.screen.library.LibraryScreen
 import com.maxrave.simpmusic.ui.screen.library.MixForYouScreen
 import com.maxrave.simpmusic.ui.screen.other.SearchScreen
 import com.maxrave.simpmusic.ui.screen.player.FullscreenPlayer
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.SettingsDestination
 
 @Composable
 @ExperimentalMaterial3Api
@@ -57,21 +66,54 @@ fun AppNavigationGraph(
     ) {
         // Bottom bar destinations
         composable<HomeDestination> {
-androidx.compose.foundation.layout.Column {
-    androidx.compose.material3.Button(
-        onClick = {
-            navController.navigate(
-                com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
-            )
-        },
-    ) {
-        androidx.compose.material3.Text("Listen Together / 공동 재생")
-    }
-    HomeScreen(
-        onScrolling = onScrolling,
-        navController = navController,
-    )
-}
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .safeDrawingPadding()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    "DriveMusic",
+                    style = MaterialTheme.typography.headlineLarge
+                )
+                Text("차량용 음악 신청 플레이어")
+
+                Button(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                    onClick = {
+                        navController.navigate(ListenTogetherDestination)
+                    },
+                ) {
+                    Text("공동 재생 테스트")
+                }
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        navController.navigate(SearchDestination)
+                    },
+                ) {
+                    Text("음악 검색")
+                }
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = showNowPlayingSheet,
+                ) {
+                    Text("현재 재생 및 대기열")
+                }
+
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        navController.navigate(SettingsDestination)
+                    },
+                ) {
+                    Text("설정")
+                }
+            }
         }
         composable<SearchDestination> {
             SearchScreen(

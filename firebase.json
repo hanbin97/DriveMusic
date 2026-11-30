@@ -1,0 +1,15 @@
+{
+  "database": { "rules": "firebase/database.rules.json" },
+  "hosting": {
+    "public": "firebase/public",
+    "cleanUrls": true,
+    "headers": [{
+      "source": "**",
+      "headers": [
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com https://*.firebasedatabase.app; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" }
+      ]
+    }]
+  }
+}

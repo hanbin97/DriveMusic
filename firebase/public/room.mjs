@@ -1,0 +1,46 @@
+const roomId = /^[0-9a-f]{32}$/;
+const videoId = /^[A-Za-z0-9_-]{11}$/;
+const databaseHost = /^[a-z0-9-]+(?:\.[a-z0-9-]+)?\.(firebaseio\.com|firebasedatabase\.app)$/;
+
+export function inviteId(fragment) {
+  const id = fragment.replace(/^#/, "");
+  if (!roomId.test(id)) throw new Error("유효한 참여 링크가 필요합니다.");
+  return id;
+}
+
+export function databaseOrigin(value) {
+  let url;
+  try { url = new URL(value); }
+  catch { throw new Error("Firebase 데이터베이스 설정을 확인하세요."); }
+  if (url.protocol !== "https:" || !databaseHost.test(url.hostname) ||
+      url.username || url.password || url.port || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Firebase 데이터베이스 설정을 확인하세요.");
+  }
+  return url.origin;
+}
+
+export function makeRequest(previous, kind, value) {
+  const seq = (previous?.seq ?? 0) + 1;
+  const text = value.trim();
+  if (seq > 200) throw new Error("이 참여 방에서 요청 한도에 도달했습니다.");
+  if (!["search", "popular", "request"].includes(kind) || !text || text.length > 80 ||
+      (kind === "request" && !videoId.test(text))) {
+    throw new Error("요청 내용을 확인하세요.");
+  }
+  return { seq, kind, value: text, at: { ".sv": "timestamp" } };
+}
+
+export function pending(slot) {
+  return slot?.request && slot.request.seq !== slot.reply?.seq ? slot.request : null;
+}
+
+export function requestDelay(previous, now = Date.now()) {
+  if (!Number.isFinite(previous?.at)) return 0;
+  return Math.min(3100, Math.max(0, previous.at + 3100 - now));
+}
+
+export function safeSongs(reply) {
+  return Array.isArray(reply?.songs)
+    ? reply.songs.filter(song => song && videoId.test(song.id) && typeof song.title === "string").slice(0, 12)
+    : [];
+}

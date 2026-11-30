@@ -185,6 +185,7 @@ fun SearchScreen(
     sharedViewModel: SharedViewModel = koinInject(),
     navController: NavController,
 ) {
+    val isDriveHost = getPlatform() == Platform.Android
     val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -196,6 +197,25 @@ fun SearchScreen(
 
     var searchUIType by rememberSaveable { mutableStateOf(SearchUIType.EMPTY) }
     var searchText by rememberSaveable { mutableStateOf("") }
+
+    fun playSearchSong(track: Track) {
+        if (isDriveHost) {
+            sharedViewModel.playDriveRequest(track.videoId, track)
+            return
+        }
+        searchViewModel.setQueueData(
+            QueueData.Data(
+                listTracks = arrayListOf(track),
+                firstPlayedTrack = track,
+                playlistId = "RDAMVM${track.videoId}",
+                playlistName = "\"$searchText\" ${getStringBlocking(Res.string.in_search)}",
+                playlistType = PlaylistType.RADIO,
+                continuation = null,
+            ),
+        )
+        searchViewModel.loadMediaItem(track, Config.SONG_CLICK)
+    }
+
     var isSearchSubmitted by rememberSaveable { mutableStateOf(false) }
     var isExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -444,17 +464,7 @@ fun SearchScreen(
                                         is SongsResult, is VideosResult -> {
                                             focusManager.clearFocus()
                                             val firstTrack: Track = (item as? SongsResult)?.toTrack() ?: (item as VideosResult).toTrack()
-                                            searchViewModel.setQueueData(
-                                                QueueData.Data(
-                                                    listTracks = arrayListOf(firstTrack),
-                                                    firstPlayedTrack = firstTrack,
-                                                    playlistId = "RDAMVM${firstTrack.videoId}",
-                                                    playlistName = "\"${searchText}\" ${getStringBlocking(Res.string.in_search)}",
-                                                    playlistType = PlaylistType.RADIO,
-                                                    continuation = null,
-                                                ),
-                                            )
-                                            searchViewModel.loadMediaItem(firstTrack, type = Config.SONG_CLICK)
+                                            playSearchSong(firstTrack)
                                         }
 
                                         is ArtistsResult -> {
@@ -637,7 +647,14 @@ fun SearchScreen(
 
                 SearchUIType.EMPTY -> {
                     val mood = moodAndGenres
-                    if (mood == null) {
+                    if (isDriveHost) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(top = searchBarHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("곡 제목이나 아티스트를 검색하세요.")
+                        }
+                    } else if (mood == null) {
                         // First run only: the repository serves its cached copy before hitting the
                         // network, so this spinner is never seen again after the first fetch.
                         CenterLoadingBox(Modifier.fillMaxSize())
@@ -842,27 +859,15 @@ fun SearchScreen(
                                                                         },
                                                                         onClickListener = {
                                                                             val firstTrack = result.toTrack()
-                                                                            searchViewModel.setQueueData(
-                                                                                QueueData.Data(
-                                                                                    listTracks = arrayListOf(firstTrack),
-                                                                                    firstPlayedTrack = firstTrack,
-                                                                                    playlistId = "RDAMVM${result.videoId}",
-                                                                                    playlistName =
-                                                                                        "\"${searchText}\" ${
-                                                                                            getStringBlocking(
-                                                                                                Res.string.in_search,
-                                                                                            )
-                                                                                        }",
-                                                                                    playlistType = PlaylistType.RADIO,
-                                                                                    continuation = null,
-                                                                                ),
-                                                                            )
-                                                                            searchViewModel.loadMediaItem(firstTrack, Config.SONG_CLICK)
+                                                                            playSearchSong(firstTrack)
                                                                         },
                                                                         onAddToQueue = {
-                                                                            sharedViewModel.addListToQueue(
-                                                                                arrayListOf(result.toTrack()),
-                                                                            )
+                                                                            val track = result.toTrack()
+                                                                            if (isDriveHost) {
+                                                                                sharedViewModel.playDriveRequest(result.videoId, track)
+                                                                            } else {
+                                                                                sharedViewModel.addListToQueue(arrayListOf(track))
+                                                                            }
                                                                         },
                                                                         selectionMode = selectionState.isActive,
                                                                         isSelected = selectionState.isSelected(result.videoId),

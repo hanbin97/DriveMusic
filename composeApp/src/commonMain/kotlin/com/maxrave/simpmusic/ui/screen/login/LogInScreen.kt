@@ -114,6 +114,20 @@ fun LoginScreen(
     var devLoginSheet by rememberSaveable {
         mutableStateOf(false)
     }
+    var showLoginFailure by rememberSaveable { mutableStateOf(false) }
+
+    if (showLoginFailure) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLoginFailure = false },
+            title = { androidx.compose.material3.Text("YouTube 로그인 실패") },
+            text = { androidx.compose.material3.Text("계정을 연결하지 못했습니다. 로그인 화면에서 다시 시도하세요.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { showLoginFailure = false }) {
+                    androidx.compose.material3.Text("확인")
+                }
+            },
+        )
+    }
 
     val state = rememberWebViewState()
     // Resolve the Desktop-only dependency only on Desktop. Android keeps its existing WebView.
@@ -244,7 +258,7 @@ fun LoginScreen(
                                 viewModel.makeToast(getString(Res.string.login_success))
                                 navController.navigateUp()
                             } else {
-                                viewModel.makeToast(getString(Res.string.login_failed))
+                                showLoginFailure = true
                             }
                         }
                     }

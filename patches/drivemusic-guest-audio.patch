@@ -1,0 +1,276 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
+index a98a0194..1f694e20 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
+@@ -11,6 +11,7 @@ import com.maxrave.domain.data.entities.NewFormatEntity
+ import com.maxrave.domain.data.model.browse.album.Track
+ import com.maxrave.domain.data.model.mediaService.SponsorSkipSegments
+ import com.maxrave.domain.data.player.LiveStreamRegistry
++import com.maxrave.domain.data.player.DriveGuestAudio
+ import com.maxrave.domain.extension.isBefore
+ import com.maxrave.domain.extension.now
+ import com.maxrave.domain.extension.plusSeconds
+@@ -44,6 +45,50 @@ internal class StreamRepositoryImpl(
+ 
+     override fun getExtractSource(videoId: String): String? = youTube.getExtractSource(videoId)
+ 
++    private suspend fun resolveDriveGuestAudio(dataStoreManager: DataStoreManager, key: String): String? {
++        val credential = dataStoreManager.cookie.first().takeIf { it.isNotBlank() } ?: return null
++        val videoId = DriveGuestAudio.verifiedVideoId(key, credential) ?: return null
++        val playback = youTube.player(
++            videoId,
++            preferredAudioLanguage = dataStoreManager.preferredAudioLanguage.first(),
++        )
++        (playback.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
++        val (_, response) = playback.getOrNull() ?: return null
++        val details = response.videoDetails ?: return null
++        if (details.videoId != videoId || details.isLive == true) return null
++        val streamingHost = Regex("^https://([A-Za-z0-9-]+\\.)+googlevideo\\.com/")
++        val formats = response.streamingData?.adaptiveFormats.orEmpty().filter {
++            val url = it.url
++            it.isAudio && url != null && streamingHost.containsMatchIn(url) && !youTube.isManifestUrl(url) &&
++                when (it.itag) {
++                    ITAG.AUDIO_OPUS_HIGH -> it.mimeType.startsWith("audio/webm") && it.mimeType.contains("opus")
++                    ITAG.AUDIO_AAC_HIGH -> it.mimeType.startsWith("audio/mp4") && it.mimeType.contains("mp4a")
++                    else -> false
++                }
++        }
++        val itag = DriveGuestAudio.select(formats.map { it.itag }.toSet()) ?: return null
++        val selected = formats.first { it.itag == itag }
++        if (DriveGuestAudio.verifiedVideoId(key, dataStoreManager.cookie.first()) != videoId) return null
++        insertNewFormat(
++            NewFormatEntity(
++                videoId = key,
++                itag = itag,
++                mimeType = selected.mimeType.substringBefore(';'),
++                codecs = if (itag == ITAG.AUDIO_OPUS_HIGH) "opus" else "aac",
++                bitrate = selected.bitrate,
++                sampleRate = selected.audioSampleRate,
++                contentLength = selected.contentLength,
++                loudnessDb = null,
++                lengthSeconds = details.lengthSeconds.toIntOrNull(),
++                playbackTrackingVideostatsPlaybackUrl = null,
++                playbackTrackingAtrUrl = null,
++                playbackTrackingVideostatsWatchtimeUrl = null,
++                cpn = null,
++            ),
++        )
++        return selected.url
++    }
++
+     override suspend fun updateFormat(videoId: String) {
+         localDataSource.getNewFormat(videoId)?.let { oldFormat ->
+             Logger.d("Stream", "oldFormatExpired: ${oldFormat.expiredTime}")
+@@ -90,7 +135,9 @@ internal class StreamRepositoryImpl(
+         isVideo: Boolean,
+         muxed: Boolean,
+     ): Flow<String?> =
+-        flow {
++        if (DriveGuestAudio.isKey(videoId)) flow {
++            emit(if (isDownloading || isVideo || muxed) null else resolveDriveGuestAudio(dataStoreManager, videoId))
++        }.flowOn(Dispatchers.IO) else flow {
+             val itag =
+                 if (isDownloading) {
+                     QUALITY.itagOf(dataStoreManager.downloadQuality.first())
+@@ -417,4 +464,4 @@ internal class StreamRepositoryImpl(
+             }
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/data/src/androidMain/kotlin/com/maxrave/data/mediaservice/MediaServiceHandlerImpl.kt b/data/src/androidMain/kotlin/com/maxrave/data/mediaservice/MediaServiceHandlerImpl.kt
+index 941f3d92..afaf076c 100644
+--- a/data/src/androidMain/kotlin/com/maxrave/data/mediaservice/MediaServiceHandlerImpl.kt
++++ b/data/src/androidMain/kotlin/com/maxrave/data/mediaservice/MediaServiceHandlerImpl.kt
+@@ -2394,6 +2394,7 @@ internal class MediaServiceHandlerImpl(
+     }
+ 
+     override fun mayBeSaveRecentSong(runBlocking: Boolean) {
++        if (com.maxrave.domain.data.player.DriveGuestAudio.isKey(player.currentMediaItem?.customCacheKey)) return
+         val unit =
+             suspend {
+                 // Skip while the playing song is unknown or the queue is mid-rebuild:
+@@ -2401,7 +2402,9 @@ internal class MediaServiceHandlerImpl(
+                 // the end, so saving in that window persists a queue missing the current
+                 // track (plus a blank media id), which desyncs the next restore.
+                 val videoId = nowPlayingState.value.songEntity?.videoId
+-                if (videoId != null && queueData.value.queueState == QueueData.StateSource.STATE_INITIALIZED) {
++                if (videoId != null && queueData.value.queueState == QueueData.StateSource.STATE_INITIALIZED &&
++                    !com.maxrave.domain.data.player.DriveGuestAudio.isKey(nowPlayingState.value.mediaItem.customCacheKey)
++                ) {
+                     dataStoreManager.saveRecentSong(
+                         videoId,
+                         player.contentPosition,
+@@ -2435,7 +2438,9 @@ internal class MediaServiceHandlerImpl(
+      * media id + position are what [mayBeRestoreQueue] reads to resume after a process kill.
+      */
+     private fun mayBeSaveRecentPosition() {
++        if (com.maxrave.domain.data.player.DriveGuestAudio.isKey(player.currentMediaItem?.customCacheKey)) return
+         coroutineScope.launch {
++            if (com.maxrave.domain.data.player.DriveGuestAudio.isKey(nowPlayingState.value.mediaItem.customCacheKey)) return@launch
+             val videoId = nowPlayingState.value.songEntity?.videoId ?: return@launch
+             dataStoreManager.saveRecentSong(videoId, player.contentPosition)
+         }
+diff --git a/media/media3/src/main/java/com/maxrave/media3/service/mediasourcefactory/MergingMediaSourceFactory.kt b/media/media3/src/main/java/com/maxrave/media3/service/mediasourcefactory/MergingMediaSourceFactory.kt
+index b1fda1d6..451abd9f 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/service/mediasourcefactory/MergingMediaSourceFactory.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/service/mediasourcefactory/MergingMediaSourceFactory.kt
+@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
+ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+ import com.maxrave.common.MERGING_DATA_TYPE
+ import com.maxrave.domain.data.player.LiveStreamRegistry
++import com.maxrave.domain.data.player.DriveGuestAudio
+ import com.maxrave.domain.manager.DataStoreManager
+ import com.maxrave.logger.Logger
+ import com.maxrave.media3.extension.isFullyCached
+@@ -26,6 +27,7 @@ internal class MergingMediaSourceFactory(
+     private val defaultMediaSourceFactory: DefaultMediaSourceFactory,
+     // HLS over plain HTTP, for live broadcasts only — see LiveStreamPlayback.kt.
+     private val liveStreamMediaSourceFactory: MediaSource.Factory,
++    private val guestAudioFactory: MediaSource.Factory,
+     private val dataStoreManager: DataStoreManager,
+     private val context: Context,
+     private val downloadCache: Cache,
+@@ -39,12 +41,16 @@ internal class MergingMediaSourceFactory(
+     override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory {
+         defaultMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+         liveStreamMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
++        guestAudioFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+         return this
+     }
+ 
+     override fun getSupportedTypes(): IntArray = defaultMediaSourceFactory.supportedTypes
+ 
+     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
++        if (DriveGuestAudio.isKey(mediaItem.localConfiguration?.customCacheKey)) {
++            return guestAudioFactory.createMediaSource(mediaItem)
++        }
+         if (LiveStreamRegistry.isLive(mediaItem.mediaId)) {
+             // One HLS playlist carrying audio and video together: no merge, and none of the
+             // progressive resolver's caching or chunking.
+@@ -91,4 +97,4 @@ internal class MergingMediaSourceFactory(
+             .getNetworkCapabilities(connectivityManager.activeNetwork)
+             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt b/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
+index 9b5d9146..060f106e 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
+@@ -84,6 +84,7 @@ import kotlinx.coroutines.flow.firstOrNull
+ import kotlinx.coroutines.flow.lastOrNull
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeoutOrNull
+ import okhttp3.OkHttpClient
+ import okhttp3.logging.HttpLoggingInterceptor
+ import org.koin.android.ext.koin.androidApplication
+@@ -496,6 +497,27 @@ private fun provideMergingMediaSource(
+             coroutineScope,
+         ),
+         provideLiveStreamMediaSourceFactory(context, streamRepository, dataStoreManager),
++        androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
++            ResolvingDataSource.Factory(
++                OkHttpDataSource.Factory(
++                    OkHttpClient.Builder()
++                        .proxy(provideProxy(dataStoreManager))
++                        .connectTimeout(15.seconds)
++                        .readTimeout(15.seconds)
++                        .followRedirects(false)
++                        .build(),
++                ),
++            ) { spec ->
++                val key = spec.key ?: throw java.io.IOException("Missing guest audio key")
++                val url = runBlocking(Dispatchers.IO) {
++                    withTimeoutOrNull(25_000L) {
++                        streamRepository.getStream(dataStoreManager, key, isDownloading = false, isVideo = false).firstOrNull()
++                    }
++                } ?: throw java.io.IOException("Guest high quality audio unavailable")
++                spec.withUri(url.toUri())
++            },
++            provideExtractorFactory(),
++        ),
+         dataStoreManager,
+         context,
+         downloadCache,
+@@ -648,4 +670,4 @@ fun setServiceActivitySession(
+     musicService: IBinder?,
+ ) {
+     (musicService as? SimpleMediaService.MusicBinder)?.setActivitySession(context, cls)
+-}
+\ No newline at end of file
++}
+diff --git a/media/media3/src/main/java/com/maxrave/media3/cast/CastHandoffManager.kt b/media/media3/src/main/java/com/maxrave/media3/cast/CastHandoffManager.kt
+index 415e8833..ebc3fe20 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/cast/CastHandoffManager.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/cast/CastHandoffManager.kt
+@@ -175,6 +175,7 @@ internal class CastHandoffManager(
+                         window
+                             .map { (index, item) ->
+                                 async(Dispatchers.IO) {
++                                    if (com.maxrave.domain.data.player.DriveGuestAudio.isKey(item.customCacheKey)) return@async null
+                                     resolver.resolve(item.mediaId)?.let { stream ->
+                                         index to item.toCastMediaItem(stream)
+                                     }
+@@ -245,6 +246,7 @@ internal class CastHandoffManager(
+         coroutineScope.launch {
+             try {
+                 val item = adapter.getMediaItemAt(playlistIndex) ?: return@launch
++                if (com.maxrave.domain.data.player.DriveGuestAudio.isKey(item.customCacheKey)) return@launch
+                 val stream = withContext(Dispatchers.IO) { resolver.resolve(item.mediaId) } ?: return@launch
+                 if (!isRemote) return@launch
+                 sessionPlayer.addMediaItem(item.toCastMediaItem(stream))
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/data/player/DriveGuestAudio.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/data/player/DriveGuestAudio.kt
+new file mode 100644
+index 00000000..6c879d20
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/data/player/DriveGuestAudio.kt
+@@ -0,0 +1,45 @@
++package com.maxrave.domain.data.player
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlin.time.Clock
++
++/** The host's confirmation is scoped to one room and the current local sign-in. */
++object DriveGuestAudio {
++    private const val PREFIX = "drive-guest:"
++    private val session = MutableStateFlow<Confirmation?>(null)
++    private class Confirmation(val room: String, val credential: String, val expires: Long)
++    private val keyPattern = Regex("drive-guest:([0-9a-f]{32}):([A-Za-z0-9_-]{11})")
++
++    fun key(room: String, videoId: String) = "$PREFIX$room:$videoId"
++
++    fun isKey(key: String?) = key?.startsWith(PREFIX) == true
++
++    fun belongsToRoom(key: String?, room: String) = key?.startsWith("$PREFIX$room:") == true
++
++    fun confirm(room: String, credential: String, expires: Long) {
++        session.value = Confirmation(room, credential, expires)
++    }
++
++    fun revoke(room: String) {
++        val current = session.value
++        if (current?.room == room) session.compareAndSet(current, null)
++    }
++
++    fun verifiedVideoId(key: String, credential: String): String? {
++        val parsed = keyPattern.matchEntire(key) ?: return null
++        return parsed.groupValues[2].takeIf { isConfirmed(parsed.groupValues[1], credential) }
++    }
++
++    fun isConfirmed(room: String, credential: String): Boolean {
++        val current = session.value ?: return false
++        return current.room == room && current.credential == credential &&
++            current.expires > Clock.System.now().toEpochMilliseconds()
++    }
++
++    fun select(audioItags: Set<Int>): Int? =
++        when {
++            774 in audioItags -> 774
++            141 in audioItags -> 141
++            else -> null
++        }
++}

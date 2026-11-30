@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>DriveMusic · 음악 신청</title>
+  <link rel="stylesheet" href="/guest.css">
+  <script type="module" src="/guest.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>DriveMusic</h1>
+      <p id="connection" role="status">참여 방에 연결하는 중입니다.</p>
+    </header>
+    <form id="search">
+      <label for="query">곡 제목 또는 아티스트</label>
+      <div class="actions">
+        <input id="query" type="search" maxlength="80" required disabled>
+        <button id="search-button" disabled>검색</button>
+      </div>
+    </form>
+    <button id="popular" disabled>인기곡과 아티스트</button>
+    <p id="result-status" role="status"></p>
+    <ul id="artists" aria-label="인기 아티스트"></ul>
+    <ul id="songs" aria-label="곡 목록"></ul>
+    <h2>호스트 재생 대기열</h2>
+    <ol id="queue"></ol>
+    <button id="retry" type="button" hidden>다시 연결</button>
+  </main>
+</body>
+</html>

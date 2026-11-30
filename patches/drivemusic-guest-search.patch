@@ -1,0 +1,49 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
+index 04219928..7ce795db 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
+@@ -44,7 +44,7 @@ internal class SearchRepositoryImpl(
+             localDataSource.deleteSearchHistory()
+         }
+ 
+-    override fun getSearchDataSong(query: String): Flow<Resource<ArrayList<SongsResult>>> =
++    override fun getSearchDataSong(query: String, includeContinuation: Boolean): Flow<Resource<ArrayList<SongsResult>>> =
+         flow {
+             runCatching {
+                 youTube
+@@ -56,7 +56,7 @@ internal class SearchRepositoryImpl(
+                             listSongs.addAll(list)
+                         }
+                         var count = 0
+-                        while (count < 2 && countinueParam != null) {
++                        while (includeContinuation && count < 2 && countinueParam != null) {
+                             youTube
+                                 .searchContinuation(countinueParam)
+                                 .onSuccess { values ->
+@@ -306,4 +306,4 @@ internal class SearchRepositoryImpl(
+                     }
+             }
+         }.flowOn(Dispatchers.IO)
+-}
+\ No newline at end of file
++}
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SearchRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SearchRepository.kt
+index 1fb22d71..27805d8c 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SearchRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SearchRepository.kt
+@@ -17,7 +17,7 @@ interface SearchRepository {
+ 
+     suspend fun deleteSearchHistory()
+ 
+-    fun getSearchDataSong(query: String): Flow<Resource<ArrayList<SongsResult>>>
++    fun getSearchDataSong(query: String, includeContinuation: Boolean = true): Flow<Resource<ArrayList<SongsResult>>>
+ 
+     fun getSearchDataVideo(query: String): Flow<Resource<ArrayList<VideosResult>>>
+ 
+@@ -32,4 +32,4 @@ interface SearchRepository {
+     fun getSearchDataPlaylist(query: String): Flow<Resource<ArrayList<PlaylistsResult>>>
+ 
+     fun getSuggestQuery(query: String): Flow<Resource<SearchSuggestions>>
+-}
+\ No newline at end of file
++}

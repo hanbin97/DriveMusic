@@ -1,0 +1,16 @@
+:root { font-family: system-ui, sans-serif; color-scheme: dark; background: #13151a; color: #f1f2f4; }
+body { margin: 0; }
+main { max-width: 38rem; padding: 2rem 1rem; margin: auto; }
+h1 { margin: 0; }
+p { color: #bdc6d4; }
+form { margin: 1.5rem 0 0.75rem; }
+label { display: block; margin-bottom: 0.5rem; }
+.actions { display: flex; gap: 0.5rem; }
+input, button { padding: 0.65rem 0.85rem; min-height: 2.75rem; border: 1px solid #5c697d; border-radius: 0.6rem; font: inherit; box-sizing: border-box; }
+input { background: #20242c; flex: 1; min-width: 0; }
+button { color: #091a25; background: #b4e4fa; font-weight: 600; }
+button:disabled { opacity: 0.45; }
+ul { padding: 0; list-style: none; }
+#artists { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+#songs li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 0; border-bottom: 1px solid #3b414c; }
+#songs small { display: block; color: #bdc6d4; margin-top: 0.3rem; }

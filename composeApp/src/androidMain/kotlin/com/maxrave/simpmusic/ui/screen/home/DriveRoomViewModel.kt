@@ -1,0 +1,270 @@
+package com.maxrave.simpmusic.ui.screen.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.maxrave.domain.data.player.DriveGuestAudio
+import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.domain.repository.HomeRepository
+import com.maxrave.domain.repository.PlaylistRepository
+import com.maxrave.domain.repository.SearchRepository
+import com.maxrave.domain.utils.Resource
+import com.maxrave.simpmusic.viewModel.SharedViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class DriveRoomViewModel : ViewModel() {
+    private val roomPollIntervalMs = 1_000L
+
+    data class RoomState(
+        val link: String? = null,
+        val count: Int = 0,
+        val busy: Boolean = false,
+        val message: String? = null,
+        val openError: String? = null,
+    )
+
+    private val _state = MutableStateFlow(RoomState())
+    val state = _state.asStateFlow()
+    private var room: DriveFirebase? = null
+    private var triedAutoConnect = false
+    private var polling: Job? = null
+    private var popular: JSONObject? = null
+    private val songTitles = linkedMapOf<String, String>()
+    private var stopGuestTracks: (() -> Unit)? = null
+    private val videoId = Regex("[A-Za-z0-9_-]{11}")
+
+    fun open(
+        host: String,
+        email: String,
+        password: String?,
+        search: SearchRepository,
+        home: HomeRepository,
+        playlists: PlaylistRepository,
+        dataStore: DataStoreManager,
+        player: SharedViewModel,
+        credentials: DriveRoomCredentials,
+        automatic: Boolean = false,
+        queueTitles: () -> List<String>,
+    ) {
+        if (_state.value.busy || room != null || (automatic && triedAutoConnect)) return
+        triedAutoConnect = true
+        _state.value = RoomState(busy = true)
+        viewModelScope.launch {
+            try {
+                val credential = dataStore.cookie.first()
+                if (credential.isBlank()) {
+                    _state.value = RoomState(openError = "YouTube Music 계정을 연결한 뒤 다시 시도하세요.")
+                    return@launch
+                }
+                val saved = if (password == null) withContext(Dispatchers.IO) { credentials.load(host, email, credential) } else null
+                if (password == null && saved == null) {
+                    _state.value = RoomState(openError = if (automatic) null else "저장된 로그인을 사용할 수 없습니다. Firebase 비밀번호로 다시 연결하세요.")
+                    return@launch
+                }
+                val client = DriveFirebase.open(host, email, password, saved)
+                withContext(Dispatchers.IO) {
+                    runCatching { credentials.save(host, email, credential, client.refreshToken) }
+                }
+                DriveGuestAudio.confirm(client.audioSessionId, credential, client.expires)
+                stopGuestTracks = {
+                    DriveGuestAudio.revoke(client.audioSessionId)
+                    player.clearDriveGuestRequests(client.audioSessionId)
+                }
+                room = client
+                popular = null
+                songTitles.clear()
+                _state.value = RoomState(link = client.link)
+                polling = launch { poll(client, search, home, playlists, queueTitles, dataStore, player) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: DriveFirebase.OpenFailure) {
+                _state.value = RoomState(openError = error.message)
+            } catch (_: Exception) {
+                _state.value = RoomState(openError = "방을 열지 못했습니다. 인터넷 연결과 Firebase 설정을 확인하세요.")
+            }
+        }
+    }
+
+    fun dismissOpenError() {
+        _state.value = _state.value.copy(openError = null)
+    }
+
+    fun close() {
+        val client = room ?: return
+        if (_state.value.busy) return
+        _state.value = _state.value.copy(busy = true)
+        viewModelScope.launch {
+            polling?.cancelAndJoin()
+            stopGuestTracks?.invoke()
+            stopGuestTracks = null
+            try {
+                client.close()
+                room = null
+                _state.value = RoomState(message = "참여 방을 종료했습니다.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.value = _state.value.copy(busy = false, message = "종료에 실패했습니다. 연결을 확인하고 다시 시도하세요.")
+            }
+        }
+    }
+
+    private suspend fun poll(
+        client: DriveFirebase,
+        search: SearchRepository,
+        home: HomeRepository,
+        playlists: PlaylistRepository,
+        queueTitles: () -> List<String>,
+        dataStore: DataStoreManager,
+        player: SharedViewModel,
+    ) {
+        val attempted = mutableMapOf<String, JSONObject>()
+        var pause = roomPollIntervalMs
+        var publishedQueue = emptyList<String>()
+        var endReason = "참여 방이 만료되었습니다."
+        while (System.currentTimeMillis() < client.expires) {
+            try {
+                if (!DriveGuestAudio.isConfirmed(client.audioSessionId, dataStore.cookie.first())) {
+                    endReason = "로그인이 바뀌어 참여 방을 종료했습니다. Premium 가입을 다시 확인하세요."
+                    break
+                }
+                val slots = client.read().opt("slots")
+                val queue = queueTitles()
+                if (queue != publishedQueue) {
+                    client.publishQueue(queue)
+                    publishedQueue = queue
+                }
+                val guests = (0..11).mapNotNull { index ->
+                    val slot = when (slots) {
+                        is JSONObject -> slots.optJSONObject(index.toString())
+                        is JSONArray -> slots.optJSONObject(index)
+                        else -> null
+                    }
+                    slot?.let { index.toString() to it }
+                }
+                val recent = System.currentTimeMillis() - 75_000
+                _state.value = _state.value.copy(count = guests.count { it.second.optLong("seen") >= recent }, message = null)
+                val queued = guests.mapNotNull { (slot, guest) ->
+                    val request = guest.optJSONObject("request") ?: return@mapNotNull null
+                    val seq = request.optInt("seq")
+                    if (seq == guest.optJSONObject("reply")?.optInt("seq")) {
+                        attempted.remove(slot)
+                        null
+                    } else {
+                        slot to request
+                    }
+                }.sortedWith(compareBy({ it.second.optLong("at") }, { it.first.toInt() }))
+                queued.forEach { (slot, request) ->
+                    val seq = request.getInt("seq")
+                    val reply = attempted[slot]?.takeIf { it.optInt("seq") == seq }
+                        ?: answer(request, search, home, playlists) { id ->
+                            val key = DriveGuestAudio.key(client.audioSessionId, id)
+                            if (DriveGuestAudio.verifiedVideoId(key, dataStore.cookie.first()) != id) {
+                                response("호스트의 로그인 또는 Premium 확인이 만료되었습니다.")
+                            } else if (player.enqueueDriveGuestRequest(client.audioSessionId, id, songTitles[id])) {
+                                response("신청곡을 대기열에 추가했습니다. 고음질 스트림이 없으면 건너뜁니다.")
+                            } else {
+                                response("호스트가 현재 신청곡을 받을 수 없습니다.")
+                            }
+                        }.put("seq", seq).also { attempted[slot] = it }
+                    client.reply(slot, reply)
+                    attempted.remove(slot)
+                }
+                pause = roomPollIntervalMs
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.value = _state.value.copy(message = "참여 방에 다시 연결하는 중입니다.")
+                pause = (pause * 2).coerceAtMost(20_000L)
+            }
+            delay(pause)
+        }
+        room = null
+        stopGuestTracks?.invoke()
+        stopGuestTracks = null
+        _state.value = RoomState(message = endReason)
+        try {
+            client.close()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Server-side expiration already blocks guest access.
+        }
+    }
+
+    private suspend fun answer(
+        request: JSONObject,
+        search: SearchRepository,
+        home: HomeRepository,
+        playlists: PlaylistRepository,
+        enqueue: suspend (String) -> JSONObject,
+    ): JSONObject = try {
+        withTimeoutOrNull(10_000) {
+            when (request.getString("kind")) {
+                "search" -> {
+                    val query = request.getString("value").trim()
+                    if (query.isEmpty()) return@withTimeoutOrNull response("검색어를 입력하세요.")
+                    val result = search.getSearchDataSong(query, includeContinuation = false).firstOrNull()
+                    if (result !is Resource.Success) {
+                        return@withTimeoutOrNull response("검색에 실패했습니다. 잠시 후 다시 시도하세요.")
+                    }
+                    val songs = result.data.orEmpty()
+                    val results = JSONArray()
+                    songs.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
+                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }))
+                    }
+                    response(if (results.length() == 0) "검색 결과가 없습니다." else "검색 결과").put("songs", results)
+                }
+                "popular" -> JSONObject((popular ?: charts(home, playlists).also { popular = it }).toString())
+                "request" -> enqueue(request.getString("value"))
+                else -> response("지원하지 않는 요청입니다.")
+            }
+        } ?: response("응답 시간이 초과되었습니다. 다시 시도하세요.")
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        response("곡 정보를 불러오지 못했습니다. 다시 시도하세요.")
+    }
+
+    private suspend fun charts(home: HomeRepository, playlists: PlaylistRepository): JSONObject {
+        val chart = home.getChartData().firstOrNull { it is Resource.Success }?.data
+        val artists = JSONArray()
+        chart?.artists?.itemArtists?.take(8)?.forEach { artists.put(it.title.take(80)) }
+        val playlist = chart?.listChartItem?.firstOrNull()?.playlists?.firstOrNull()
+        val tracks = playlist?.let {
+            playlists.getPlaylistData(it.id, it.title).firstOrNull { result -> result is Resource.Success }?.data?.first?.tracks
+        }.orEmpty()
+        val songs = JSONArray()
+        tracks.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
+            songs.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }))
+        }
+        return response("인기곡과 아티스트").put("songs", songs).put("artists", artists)
+    }
+
+    private fun response(message: String) = JSONObject().put("message", message)
+
+    private fun song(id: String, title: String, artist: String): JSONObject {
+        val shortTitle = title.take(160)
+        if (shortTitle.isNotBlank()) {
+            songTitles[id] = shortTitle
+            if (songTitles.size > 200) songTitles.remove(songTitles.keys.first())
+        }
+        return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120))
+    }
+
+    override fun onCleared() {
+        stopGuestTracks?.invoke()
+    }
+}

@@ -32,7 +32,9 @@ import com.maxrave.domain.data.model.promo.Promo
 import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.data.model.update.UpdateData
 import com.maxrave.domain.data.player.GenericCastState
+import com.maxrave.domain.data.player.DriveGuestAudio
 import com.maxrave.domain.data.player.LiveStreamRegistry
+import com.maxrave.domain.data.player.PlayerConstants
 import com.maxrave.domain.extension.decodeHtmlEntities
 import com.maxrave.domain.extension.isSong
 import com.maxrave.domain.extension.isVideo
@@ -442,7 +444,7 @@ class SharedViewModel(
                         _canvas.value = null
                         getLikeStatus(now.mediaId)
                         getSongInfo(now.mediaId)
-                        getFormat(now.mediaId)
+                        getFormat(now.customCacheKey?.takeIf(DriveGuestAudio::isKey) ?: now.mediaId)
                         _nowPlayingScreenData.update {
                             it.copy(
                                 thumbnailURL = now.metadata.artworkUri,
@@ -999,51 +1001,110 @@ class SharedViewModel(
     }
 
     // DriveMusic: finite single-track playback, without requesting radio recommendations.
-    private val _driveQueue = MutableStateFlow<List<String>>(emptyList())
+    private val _driveQueue = MutableStateFlow<List<DriveRequest>>(emptyList())
     val driveQueue = _driveQueue.asStateFlow()
-    private val _driveStatus = MutableStateFlow("Idle")
+    private val _driveStatus = MutableStateFlow("재생 대기 중")
     val driveStatus = _driveStatus.asStateFlow()
+    private val _driveError = MutableStateFlow<String?>(null)
+    val driveError = _driveError.asStateFlow()
     private var driveJob: Job? = null
 
-    fun playDriveRequest(videoId: String) {
+    fun playDriveRequest(videoId: String, track: Track? = null) {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return
-        _driveQueue.value = _driveQueue.value + videoId
+        _driveQueue.value = _driveQueue.value + DriveRequest(videoId, track?.takeIf { it.videoId == videoId })
+        startDriveQueue()
+    }
+
+    fun enqueueDriveGuestRequest(room: String, videoId: String, displayTitle: String? = null): Boolean {
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}")) || castState.value.isRemote || _driveQueue.value.size >= 30) return false
+        _driveQueue.value += DriveRequest(videoId, null, room, displayTitle)
+        startDriveQueue()
+        return true
+    }
+
+    fun clearDriveGuestRequests(room: String) {
+        val queue = _driveQueue.value
+        val skipCurrent = queue.firstOrNull()?.room == room
+        _driveQueue.value = if (skipCurrent) queue.take(1) + queue.drop(1).filterNot { it.room == room }
+        else queue.filterNot { it.room == room }
+        if (skipCurrent) {
+            skipDriveRequest()
+        } else if (DriveGuestAudio.belongsToRoom(mediaPlayerHandler.player.currentMediaItem?.customCacheKey, room)) {
+            mediaPlayerHandler.clearMediaItems()
+        }
+    }
+
+    private fun startDriveQueue() {
         if (driveJob?.isActive == true) return
         driveJob = viewModelScope.launch(Dispatchers.Main) {
             while (_driveQueue.value.isNotEmpty()) {
-                val id = _driveQueue.value.first()
-                _driveStatus.value = "Loading $id"
+                val request = _driveQueue.value.first()
+                val id = request.videoId
+                _driveStatus.value = "신청곡 불러오는 중"
                 try {
-                    val track = kotlinx.coroutines.withTimeoutOrNull(30000L) {
+                    val track = request.track ?: kotlinx.coroutines.withTimeoutOrNull(30000L) {
                         songRepository.getSongById(id).firstOrNull()?.toTrack()
                             ?: streamRepository.getFullMetadata(id).firstOrNull { it is Resource.Success }?.data
                     }
-                    if (track != null) {
-                        mediaPlayerHandler.clearMediaItems()
-                        mediaPlayerHandler.setQueueData(QueueData.Data(listTracks = listOf(track), firstPlayedTrack = track, playlistName = "DriveMusic"))
-                        mediaPlayerHandler.addMediaItem(track.toGenericMediaItem(), playWhenReady = true)
-                        val started = kotlinx.coroutines.withTimeoutOrNull(45000L) {
-                            mediaPlayerHandler.controlState.first { it.isPlaying }
-                        }
-                        if (started != null) {
-                            _driveStatus.value = "Playing ${track.title}"
-                            mediaPlayerHandler.simpleMediaState.first { it is SimpleMediaState.Ended }
-                        } else {
-                            mediaPlayerHandler.clearMediaItems()
-                            _driveStatus.value = "Playback timeout: $id"
-                        }
+                    if (track == null) {
+                        _driveError.value = "신청곡 정보($id)를 불러오지 못했습니다."
                     } else {
-                        _driveStatus.value = "Metadata unavailable: $id"
+                        playQueuedTrack(track, request.room)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _driveStatus.value = "Failed: $id"
+                    mediaPlayerHandler.clearMediaItems()
+                    _driveError.value = "신청곡($id) 재생에 실패했습니다."
                 }
                 _driveQueue.value = _driveQueue.value.drop(1)
             }
-            _driveStatus.value = "Idle"
+            _driveStatus.value = "재생 대기 중"
         }
+    }
+
+    private suspend fun playQueuedTrack(track: Track, room: String?) {
+        val player = mediaPlayerHandler.player
+        val listener = DrivePlaybackEvents(track.videoId) { player.currentMediaItem?.mediaId }
+        mediaPlayerHandler.clearMediaItems()
+        player.repeatMode = PlayerConstants.REPEAT_MODE_OFF
+        player.addListener(listener)
+        try {
+            mediaPlayerHandler.setQueueData(
+                QueueData.Data(listTracks = listOf(track), firstPlayedTrack = track, playlistName = "Playmate"),
+            )
+            val item = track.toGenericMediaItem()
+            mediaPlayerHandler.addMediaItem(
+                if (room == null) item else item.copy(customCacheKey = DriveGuestAudio.key(room, track.videoId)),
+                playWhenReady = true,
+            )
+            val firstEvent = kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                listener.state.first { it != DrivePlaybackEvents.State.Starting }
+            }
+            val result =
+                if (firstEvent == DrivePlaybackEvents.State.Playing) {
+                    _driveStatus.value = "신청곡 선택됨"
+                    listener.state.first { it != DrivePlaybackEvents.State.Playing }
+                } else {
+                    firstEvent
+                }
+            if (result == DrivePlaybackEvents.State.Failed || result == null) {
+                mediaPlayerHandler.clearMediaItems()
+                _driveError.value = if (room == null) "「${track.title}」 재생에 실패했습니다."
+                else "「${track.title}」의 고음질 스트림을 재생할 수 없어 건너뛰었습니다."
+            }
+        } finally {
+            player.removeListener(listener)
+        }
+    }
+
+    fun skipDriveRequest() {
+        if (_driveQueue.value.isEmpty()) return
+        driveJob?.cancel()
+        driveJob = null
+        _driveQueue.value = _driveQueue.value.drop(1)
+        mediaPlayerHandler.clearMediaItems()
+        startDriveQueue()
     }
 
     fun stopDriveQueue() {
@@ -1051,7 +1112,8 @@ class SharedViewModel(
         driveJob = null
         _driveQueue.value = emptyList()
         mediaPlayerHandler.clearMediaItems()
-        _driveStatus.value = "Idle"
+        _driveStatus.value = "재생 대기 중"
+        _driveError.value = null
     }
 
     fun loadSharedMediaItem(videoId: String) {
@@ -2485,6 +2547,13 @@ class SharedViewModel(
 
     fun isCombineFavoriteAndYTLiked(): Boolean = runBlocking { dataStoreManager.combineLocalAndYouTubeLiked.first() == TRUE }
 }
+
+data class DriveRequest(
+    val videoId: String,
+    val track: Track?,
+    val room: String? = null,
+    val displayTitle: String? = null,
+)
 
 sealed class UIEvent {
     data object PlayPause : UIEvent()

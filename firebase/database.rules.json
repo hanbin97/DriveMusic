@@ -1,0 +1,73 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "activeRoomIds": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && root.child('hosts').child($uid).val() === true && (!data.exists() || (!newData.parent().parent().child('rooms').child(data.val()).exists() && (!newData.exists() || newData.val() !== data.val())))",
+        ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{32}$/) && newData.parent().parent().child('rooms').child(newData.val()).child('owner').val() === $uid"
+      }
+    },
+    "rooms": {
+      "$room": {
+        ".read": "auth != null && data.child('owner').val() === auth.uid",
+        ".write": "auth != null && root.child('hosts').child(auth.uid).val() === true && (newData.exists() ? (data.exists() ? data.child('owner').val() === auth.uid : newData.child('owner').val() === auth.uid && newData.parent().parent().child('activeRoomIds').child(auth.uid).val() === $room) : data.child('owner').val() === auth.uid && newData.parent().parent().child('activeRoomIds').child(auth.uid).val() !== $room)",
+        ".validate": "$room.matches(/^[0-9a-f]{32}$/) && newData.hasChildren(['owner', 'expires'])",
+        "owner": { ".validate": "newData.isString() && newData.val() === auth.uid && (!data.exists() || newData.val() === data.val())" },
+        "expires": {
+          ".read": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && data.val() > now",
+          ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() : newData.val() > now && newData.val() <= now + 2700000)"
+        },
+        "queue": {
+          ".read": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && data.parent().child('expires').val() > now",
+          ".validate": "newData.hasChildren()",
+          "$index": { ".validate": "$index.matches(/^([0-9]|1[01])$/) && newData.isString() && newData.val().length <= 160" }
+        },
+        "slots": {
+          "$slot": {
+            ".read": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('rooms').child($room).child('expires').val() > now && data.child('uid').val() === auth.uid",
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('rooms').child($room).child('expires').val() > now && !data.exists() && newData.child('uid').val() === auth.uid && !newData.child('request').exists() && !newData.child('reply').exists()",
+            ".validate": "$slot.matches(/^([0-9]|1[01])$/) && newData.hasChildren(['uid'])",
+            "uid": { ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())" },
+            "seen": {
+              ".write": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('rooms').child($room).child('expires').val() > now && data.parent().child('uid').val() === auth.uid && newData.exists() && (!data.exists() || data.val() <= now - 10000)",
+              ".validate": "newData.isNumber() && newData.val() === now"
+            },
+            "request": {
+              ".write": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('rooms').child($room).child('expires').val() > now && data.parent().child('uid').val() === auth.uid && newData.exists() && (!data.exists() || (data.child('seq').val() === data.parent().child('reply').child('seq').val() && data.child('at').val() <= now - 3000))",
+              ".validate": "newData.hasChildren(['seq', 'kind', 'value', 'at']) && newData.child('at').val() === now && (data.exists() ? newData.child('seq').val() === data.child('seq').val() + 1 : newData.child('seq').val() === 1) && (newData.child('kind').val() !== 'request' || newData.child('value').val().matches(/^[A-Za-z0-9_-]{11}$/))",
+              "seq": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 200" },
+              "kind": { ".validate": "newData.val() === 'search' || newData.val() === 'popular' || newData.val() === 'request'" },
+              "value": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80" },
+              "at": { ".validate": "newData.isNumber() && newData.val() === now" },
+              "$other": { ".validate": false }
+            },
+            "reply": {
+              ".validate": "auth.uid === root.child('rooms').child($room).child('owner').val() && newData.hasChildren(['seq', 'message']) && newData.child('seq').val() === data.parent().child('request').child('seq').val()",
+              "seq": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 200" },
+              "message": { ".validate": "newData.isString() && newData.val().length <= 160" },
+              "songs": {
+                ".validate": "newData.hasChildren()",
+                "$index": {
+                  ".validate": "$index.matches(/^([0-9]|1[01])$/) && newData.hasChildren(['id', 'title', 'artist'])",
+                  "id": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{11}$/)" },
+                  "title": { ".validate": "newData.isString() && newData.val().length <= 160" },
+                  "artist": { ".validate": "newData.isString() && newData.val().length <= 120" },
+                  "$other": { ".validate": false }
+                }
+              },
+              "artists": {
+                ".validate": "newData.hasChildren()",
+                "$index": { ".validate": "$index.matches(/^[0-7]$/) && newData.isString() && newData.val().length <= 80" }
+              },
+              "$other": { ".validate": false }
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}

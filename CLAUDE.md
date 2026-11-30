@@ -543,6 +543,12 @@ if (getPlatform() == Platform.Android) {
 
 ## 📜 Changelog Summary (post-1.0.4)
 
+- **DriveMusic onboarding and host home (2026-11-29)**. Android asks for YouTube sign-in before the Firebase room setup on first use, stores the successful Hosting domain and host email, and keeps Firebase passwords in memory only while entering or submitting the form. The host home gives the active invitation QR its own dialog and keeps playback and queue controls on the main screen.
+- **DriveMusic guest search (2026-11-29)**. Guest search returns the first YouTube Music results page. Android checks the room more frequently while it is open, and the web client checks for a pending reply with an increasing interval. The pinned Core search patch keeps the default pagination for other callers.
+- **DriveMusic guest rooms and audio (2026-11-29)**. Android opens a user-owned Firebase room and displays its Hosting QR. The guest web client uses anonymous Firebase authentication and delegates catalog lookups to the host. The host confirms their active Premium membership manually before opening a room. The pinned Core patch routes guest requests through a separate progressive audio source that accepts Opus 774 or AAC 141, with no ordinary playback fallback.
+
+- **DriveMusic Android test branch (2026-11-29)**. The migration workflow also runs on `codex/drivemusic` and runs the shared JVM tests after uploading the debug APK.
+
 ### Architecture Changes
 - **Desktop: GStreamer → VLCJ**: Completely replaced GStreamer with VLCJ for desktop audio playback
 - **DEB/RPM builds removed**: Desktop Linux now only ships AppImage
@@ -1265,6 +1271,6 @@ After completing any of the following types of changes, the AI agent **MUST** up
 
 *This document helps AI Agents quickly understand the SimpMusic project. Update regularly when there are major changes to architecture or structure.*
 
-**Last updated**: 2026-11-26
+**Last updated**: 2026-11-29
 **Project version**: Check latest release on GitHub
 **Maintained by**: maxrave-dev and contributors

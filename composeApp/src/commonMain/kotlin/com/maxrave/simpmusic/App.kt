@@ -179,7 +179,9 @@ fun App(
     val isYouTubeLoggedIn by viewModel.getYouTubeLoggedIn().collectAsStateWithLifecycle(DataStoreManager.FALSE)
     val showMixForYouTab = isYouTubeLoggedIn == TRUE
 
-    val themeMode by viewModel.getThemeMode().collectAsStateWithLifecycle(DataStoreManager.THEME_MODE_DARK)
+    val storedThemeMode by viewModel.getThemeMode().collectAsStateWithLifecycle(DataStoreManager.THEME_MODE_DARK)
+    // The Playmate host is used in the car, so it stays dark whatever the stored setting says.
+    val themeMode = if (getPlatform() == Platform.Android) DataStoreManager.THEME_MODE_DARK else storedThemeMode
     val themeColorSource by viewModel.getThemeColorSource().collectAsStateWithLifecycle(DataStoreManager.THEME_COLOR_DEFAULT)
     val customThemeColorHex by viewModel.getCustomThemeColor().collectAsStateWithLifecycle(DataStoreManager.DEFAULT_THEME_COLOR_HEX)
     val isOfficialBuild by viewModel.isOfficialBuild.collectAsStateWithLifecycle()
@@ -636,7 +638,7 @@ fun App(
                 ) {
                     val tabletMiniPlayer: @Composable (Modifier) -> Unit = { modifier ->
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = isShowMiniPlayer && isTablet && !isInFullscreen,
+                            visible = isShowMiniPlayer && isTablet && !isInFullscreen && getPlatform() != Platform.Android,
                             modifier = modifier,
                             enter = fadeIn() + slideInHorizontally(),
                             exit = fadeOut(),
@@ -711,7 +713,7 @@ fun App(
                                         },
                                     ),
                             ) {
-                                if (isTablet && !isInFullscreen) {
+                                if (isTablet && !isInFullscreen && getPlatform() != Platform.Android) {
                                     if (isDesktopShell) {
                                         DesktopSidebar(
                                             navController = navController,

@@ -1015,9 +1015,15 @@ class SharedViewModel(
         startDriveQueue()
     }
 
-    fun enqueueDriveGuestRequest(room: String, videoId: String, displayTitle: String? = null): Boolean {
+    fun enqueueDriveGuestRequest(
+        room: String,
+        videoId: String,
+        displayTitle: String? = null,
+        displayArtist: String? = null,
+        displayDuration: String? = null,
+    ): Boolean {
         if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}")) || castState.value.isRemote || _driveQueue.value.size >= 30) return false
-        _driveQueue.value += DriveRequest(videoId, null, room, displayTitle)
+        _driveQueue.value += DriveRequest(videoId, null, room, displayTitle, displayArtist, displayDuration)
         startDriveQueue()
         return true
     }
@@ -2553,6 +2559,8 @@ data class DriveRequest(
     val track: Track?,
     val room: String? = null,
     val displayTitle: String? = null,
+    val displayArtist: String? = null,
+    val displayDuration: String? = null,
 )
 
 sealed class UIEvent {

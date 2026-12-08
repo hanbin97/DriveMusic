@@ -97,10 +97,19 @@ await expect(401, "non-owner cannot close room", room, other, "DELETE");
 await expect(200, "host closes room", "", host, "PATCH", { [room]: null, [pointer]: null });
 await expect(401, "closed room unreadable", `${room}/expires`, guest);
 
+const started = Date.now() + 60_000;
+await expect(200, "host creates extendable room", "", host, "PATCH", { [room]: { owner: "host", expires: started }, [pointer]: room.slice(6) });
+await expect(200, "host extends live room", `${room}/expires`, host, "PUT", started + 60_000);
+await expect(401, "guest cannot extend room", `${room}/expires`, guest, "PUT", started + 120_000);
+await expect(401, "expiry cannot be shortened", `${room}/expires`, host, "PUT", started);
+await expect(401, "extension is bounded", `${room}/expires`, host, "PUT", Date.now() + 3_000_000);
+await expect(200, "host closes extended room", "", host, "PATCH", { [room]: null, [pointer]: null });
+
 const expiresSoon = Date.now() + 1700;
 await expect(200, "host creates short-lived room", "", host, "PATCH", { [room]: { owner: "host", expires: expiresSoon }, [pointer]: room.slice(6) });
 await setTimeout(1800);
 await expect(401, "expired room rejects new guests", slot, guest, "PUT", { uid: "guest" });
+await expect(401, "expired room cannot be revived", `${room}/expires`, host, "PUT", Date.now() + 60_000);
 const replacementId = "b".repeat(32);
 const replacement = `rooms/${replacementId}`;
 await expect(200, "replace expired room atomically", "", host, "PATCH", {

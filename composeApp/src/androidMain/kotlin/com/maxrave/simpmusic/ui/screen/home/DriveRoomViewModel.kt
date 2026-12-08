@@ -33,6 +33,8 @@ internal class DriveRoomViewModel : ViewModel() {
         val busy: Boolean = false,
         val message: String? = null,
         val openError: String? = null,
+        val expires: Long = 0,
+        val seats: Int = 0,
     )
 
     private val _state = MutableStateFlow(RoomState())
@@ -41,7 +43,8 @@ internal class DriveRoomViewModel : ViewModel() {
     private var triedAutoConnect = false
     private var polling: Job? = null
     private var popular: JSONObject? = null
-    private val songTitles = linkedMapOf<String, String>()
+    private data class SongInfo(val title: String, val artist: String, val duration: String?)
+    private val songInfo = linkedMapOf<String, SongInfo>()
     private var stopGuestTracks: (() -> Unit)? = null
     private val videoId = Regex("[A-Za-z0-9_-]{11}")
 
@@ -84,9 +87,13 @@ internal class DriveRoomViewModel : ViewModel() {
                 }
                 room = client
                 popular = null
-                songTitles.clear()
-                _state.value = RoomState(link = client.link)
-                polling = launch { poll(client, search, home, playlists, queueTitles, dataStore, player) }
+                songInfo.clear()
+                _state.value = RoomState(link = client.link, expires = client.expires)
+                polling = launch {
+                    poll(client, search, home, playlists, queueTitles, dataStore, player) { token ->
+                        withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: DriveFirebase.OpenFailure) {
@@ -129,16 +136,38 @@ internal class DriveRoomViewModel : ViewModel() {
         queueTitles: () -> List<String>,
         dataStore: DataStoreManager,
         player: SharedViewModel,
+        saveRefreshToken: suspend (String) -> Unit,
     ) {
+        var wasPlaying = false
+        var extendAfter = 0L
+        var savedRefreshToken = client.refreshToken
         val attempted = mutableMapOf<String, JSONObject>()
         var pause = roomPollIntervalMs
         var publishedQueue = emptyList<String>()
         var endReason = "참여 방이 만료되었습니다."
         while (System.currentTimeMillis() < client.expires) {
             try {
-                if (!DriveGuestAudio.isConfirmed(client.audioSessionId, dataStore.cookie.first())) {
+                val credential = dataStore.cookie.first()
+                if (!DriveGuestAudio.isConfirmed(client.audioSessionId, credential)) {
                     endReason = "로그인이 바뀌어 참여 방을 종료했습니다. Premium 가입을 다시 확인하세요."
                     break
+                }
+                val playing = player.controllerState.value.isPlaying
+                val now = System.currentTimeMillis()
+                val until = nextRoomExpiry(now, client.expires, playing, wasPlaying)
+                if (until == null) {
+                    wasPlaying = playing
+                } else if (now >= extendAfter) {
+                    try {
+                        client.extend(until)
+                        DriveGuestAudio.confirm(client.audioSessionId, credential, until)
+                        wasPlaying = playing
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep serving requests; the room just keeps its current expiry for now.
+                        extendAfter = now + 30_000
+                    }
                 }
                 val slots = client.read().opt("slots")
                 val queue = queueTitles()
@@ -155,7 +184,12 @@ internal class DriveRoomViewModel : ViewModel() {
                     slot?.let { index.toString() to it }
                 }
                 val recent = System.currentTimeMillis() - 75_000
-                _state.value = _state.value.copy(count = guests.count { it.second.optLong("seen") >= recent }, message = null)
+                _state.value = _state.value.copy(
+                    count = guests.count { it.second.optLong("seen") >= recent },
+                    seats = guests.size,
+                    expires = client.expires,
+                    message = null,
+                )
                 val queued = guests.mapNotNull { (slot, guest) ->
                     val request = guest.optJSONObject("request") ?: return@mapNotNull null
                     val seq = request.optInt("seq")
@@ -173,7 +207,10 @@ internal class DriveRoomViewModel : ViewModel() {
                             val key = DriveGuestAudio.key(client.audioSessionId, id)
                             if (DriveGuestAudio.verifiedVideoId(key, dataStore.cookie.first()) != id) {
                                 response("호스트의 로그인 또는 Premium 확인이 만료되었습니다.")
-                            } else if (player.enqueueDriveGuestRequest(client.audioSessionId, id, songTitles[id])) {
+                            } else if (songInfo[id].let {
+                                    player.enqueueDriveGuestRequest(client.audioSessionId, id, it?.title, it?.artist, it?.duration)
+                                }
+                            ) {
                                 response("신청곡을 대기열에 추가했습니다. 고음질 스트림이 없으면 건너뜁니다.")
                             } else {
                                 response("호스트가 현재 신청곡을 받을 수 없습니다.")
@@ -181,6 +218,10 @@ internal class DriveRoomViewModel : ViewModel() {
                         }.put("seq", seq).also { attempted[slot] = it }
                     client.reply(slot, reply)
                     attempted.remove(slot)
+                }
+                if (client.refreshToken != savedRefreshToken) {
+                    savedRefreshToken = client.refreshToken
+                    saveRefreshToken(savedRefreshToken)
                 }
                 pause = roomPollIntervalMs
             } catch (cancelled: CancellationException) {
@@ -223,7 +264,7 @@ internal class DriveRoomViewModel : ViewModel() {
                     val songs = result.data.orEmpty()
                     val results = JSONArray()
                     songs.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
-                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }))
+                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
                     }
                     response(if (results.length() == 0) "검색 결과가 없습니다." else "검색 결과").put("songs", results)
                 }
@@ -248,18 +289,19 @@ internal class DriveRoomViewModel : ViewModel() {
         }.orEmpty()
         val songs = JSONArray()
         tracks.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
-            songs.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }))
+            songs.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
         }
         return response("인기곡과 아티스트").put("songs", songs).put("artists", artists)
     }
 
     private fun response(message: String) = JSONObject().put("message", message)
 
-    private fun song(id: String, title: String, artist: String): JSONObject {
+    private fun song(id: String, title: String, artist: String, duration: String?): JSONObject {
         val shortTitle = title.take(160)
         if (shortTitle.isNotBlank()) {
-            songTitles[id] = shortTitle
-            if (songTitles.size > 200) songTitles.remove(songTitles.keys.first())
+            // Kept for the host's own queue; guests only ever receive id, title and artist.
+            songInfo[id] = SongInfo(shortTitle, artist.take(120), duration)
+            if (songInfo.size > 200) songInfo.remove(songInfo.keys.first())
         }
         return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120))
     }

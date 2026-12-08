@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,11 +56,10 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.PlaylistRepository
 import com.maxrave.domain.repository.SearchRepository
-import com.maxrave.simpmusic.ui.icon.Groups
-import com.maxrave.simpmusic.ui.icon.CheckCircle
 import com.maxrave.simpmusic.ui.icon.MusicNote
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.viewModel.SharedViewModel
+import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 
 private val playmateBlue = Color(0xFF245EE7)
@@ -109,7 +107,7 @@ internal actual fun DriveHostEntry(
             Text("Playmate", style = MaterialTheme.typography.headlineMedium)
             if (cookie.isNullOrBlank()) {
                 Text("YouTube Music 계정 연결", style = MaterialTheme.typography.titleLarge)
-                Text("Premium에 가입된 계정으로 로그인하면 동승자 신청곡을 받을 수 있어요.")
+                Text("Premium에 가입된 계정으로 로그인하면 신청곡을 받을 수 있어요.")
                 Button(
                     onClick = openYouTube,
                     modifier = Modifier.fillMaxWidth(),
@@ -119,7 +117,7 @@ internal actual fun DriveHostEntry(
                 }
             } else {
                 Text("Firebase 연결", style = MaterialTheme.typography.titleLarge)
-                Text("동승자가 QR로 참여할 수 있도록 호스트 계정을 연결하세요.")
+                Text("QR로 참여할 수 있도록 호스트 계정을 연결하세요.")
                 RoomConnectionForm(room, state) { configured = true }
                 TextButton(onClick = openYouTube, enabled = !state.busy) { Text("YouTube 계정 다시 연결") }
             }
@@ -138,12 +136,35 @@ internal actual fun DriveHostEntry(
 }
 
 @Composable
-internal actual fun DriveRoomPanel() {
+internal actual fun rememberDriveRoomSummary(): DriveRoomSummary {
     val room: DriveRoomViewModel = viewModel()
     val state by room.state.collectAsState()
+    return DriveRoomSummary(
+        open = state.link != null,
+        label = when {
+            state.link != null -> "${state.count}명 참여 중"
+            state.busy -> "방 연결 중…"
+            else -> "방이 닫혀 있어요"
+        },
+        // While the room is open its message only ever reports a lost connection.
+        problem = state.message?.takeIf { state.link != null },
+    )
+}
+
+@Composable
+internal actual fun DriveRoomTab(isPlaying: Boolean) {
+    val room: DriveRoomViewModel = viewModel()
+    val state by room.state.collectAsState()
+    val summary = rememberDriveRoomSummary()
     var connect by rememberSaveable { mutableStateOf(false) }
-    var showQr by rememberSaveable { mutableStateOf(false) }
     var confirmClose by rememberSaveable { mutableStateOf(false) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(5_000)
+        }
+    }
     val link = state.link
     val context = LocalContext.current
     val qr = remember(link) {
@@ -155,29 +176,24 @@ internal actual fun DriveRoomPanel() {
             Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
     }
-    Surface(
-        onClick = { if (link == null) connect = true else showQr = true },
-        modifier = Modifier.fillMaxWidth(),
-        color = playmateBlue,
-        contentColor = Color.White,
-        shape = RoundedCornerShape(20.dp),
-        enabled = !state.busy,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (qr == null) {
-                Icon(SimpIcons.Groups, null, Modifier.size(30.dp))
-            } else {
-                Image(qr, "동승자 참여 QR 코드. 누르면 확대됩니다.", Modifier.size(74.dp))
+    val minutesLeft = ((state.expires - now + 59_999) / 60_000).coerceIn(0, 40)
+    DriveQrContent(
+        DriveQrUi(
+            roomLabel = summary.label,
+            qr = qr,
+            busy = state.busy,
+            lifetime = if (isPlaying) "음악이 재생되는 동안 계속 유지돼요" else "남은 시간 ${minutesLeft}분",
+            seats = "12자리 중 ${state.seats}자리 사용",
+            message = state.message,
+        ),
+        create = { connect = true },
+        copyLink = {
+            link?.let {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Playmate", it))
             }
-            Text(if (state.busy && link == null) "연결 중…" else if (link == null) "방 만들기" else "참여 QR",
-                style = MaterialTheme.typography.labelMedium)
-        }
-    }
-    state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+        },
+        close = { confirmClose = true },
+    )
 
     if (connect) {
         Dialog(onDismissRequest = { if (!state.busy) connect = false }) {
@@ -186,7 +202,7 @@ internal actual fun DriveRoomPanel() {
                     Modifier.imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("동승자 참여 방", style = MaterialTheme.typography.titleLarge)
+                    Text("참여 방", style = MaterialTheme.typography.titleLarge)
                     RoomConnectionForm(room, state) {
                         connect = false
                     }
@@ -195,32 +211,13 @@ internal actual fun DriveRoomPanel() {
             }
         }
     }
-    if (showQr && link != null && qr != null) {
-        AlertDialog(
-            onDismissRequest = { showQr = false },
-            title = { Text("동승자 참여 QR") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Image(qr, "동승자 참여 QR 코드", Modifier.size(224.dp))
-                    TextButton(onClick = {
-                        context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Playmate", link))
-                    }) { Text("참여 링크 복사") }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showQr = false }) { Text("닫기") } },
-            dismissButton = {
-                TextButton(onClick = { showQr = false; confirmClose = true }, enabled = !state.busy) { Text("방 종료") }
-            },
-        )
-    }
     if (confirmClose && link != null) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
             title = { Text("방을 종료할까요?") },
-            text = { Text("동승자 연결이 끊기고 이 방의 신청곡이 대기열에서 제거됩니다.") },
+            text = { Text("참여 중인 연결이 끊기고 이 방의 신청곡이 대기열에서 제거됩니다.") },
             confirmButton = { TextButton(onClick = { confirmClose = false; room.close() }) { Text("방 종료") } },
-            dismissButton = { TextButton(onClick = { confirmClose = false; showQr = true }) { Text("취소") } },
+            dismissButton = { TextButton(onClick = { confirmClose = false }) { Text("취소") } },
         )
     }
 }

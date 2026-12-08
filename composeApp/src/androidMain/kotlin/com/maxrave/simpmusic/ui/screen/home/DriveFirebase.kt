@@ -12,18 +12,30 @@ import org.json.JSONArray
 
 internal class DriveFirebase private constructor(
     private val database: String,
-    private val token: String,
+    private val apiKey: String,
+    private var token: String,
+    private var tokenExpires: Long,
     private val roomId: String,
     private val owner: String,
     val audioSessionId: String,
     val link: String,
-    val expires: Long,
-    val refreshToken: String,
+    expires: Long,
+    refreshToken: String,
 ) {
+    var expires: Long = expires
+        private set
+    var refreshToken: String = refreshToken
+        private set
+
     class OpenFailure(override val message: String) : Exception(message)
     private class HttpFailure(val status: Int) : Exception()
 
     suspend fun read() = JSONObject(request(roomUrl()))
+
+    suspend fun extend(until: Long) {
+        request(roomUrl("/expires"), "PUT", until)
+        expires = until
+    }
 
     suspend fun reply(slot: String, reply: JSONObject) {
         request(roomUrl("/slots/$slot/reply"), "PUT", reply)
@@ -35,11 +47,24 @@ internal class DriveFirebase private constructor(
     }
 
     suspend fun close() {
-        request("$database/.json?auth=$token", "PATCH",
+        request("$database/.json?auth=${idToken()}", "PATCH",
             JSONObject().put("rooms/$roomId", JSONObject.NULL).put("activeRoomIds/$owner", JSONObject.NULL))
     }
 
-    private fun roomUrl(path: String = "") = "$database/rooms/$roomId$path.json?auth=$token"
+    private suspend fun roomUrl(path: String = "") = "$database/rooms/$roomId$path.json?auth=${idToken()}"
+
+    // Firebase ID tokens last an hour, and a room can now outlive that.
+    private suspend fun idToken(): String {
+        if (System.currentTimeMillis() >= tokenExpires - 5 * 60_000) {
+            val identity = refresh(apiKey, refreshToken)
+            val renewed = identity.getString("id_token")
+            require(renewed.matches(tokenPattern))
+            token = renewed
+            refreshToken = identity.getString("refresh_token")
+            tokenExpires = System.currentTimeMillis() + identity.getString("expires_in").toLong() * 1_000
+        }
+        return token
+    }
 
     companion object {
         private val hostingName = Regex("[a-z0-9][a-z0-9-]{1,79}\\.(web\\.app|firebaseapp\\.com)")
@@ -63,10 +88,9 @@ internal class DriveFirebase private constructor(
                     database.rawAuthority == database.host && database.path in listOf("", "/") &&
                     database.rawQuery == null && database.rawFragment == null,
             )
+            val signedIn = System.currentTimeMillis()
             val identity = try { if (password == null) {
-                val encoded = URLEncoder.encode(requireNotNull(refreshToken), "UTF-8")
-                JSONObject(request("https://securetoken.googleapis.com/v1/token?key=$key", "POST",
-                    "grant_type=refresh_token&refresh_token=$encoded", "application/x-www-form-urlencoded"))
+                refresh(key, requireNotNull(refreshToken))
             } else JSONObject(
                 request(
                     "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$key",
@@ -85,6 +109,7 @@ internal class DriveFirebase private constructor(
             require(owner.matches(Regex("[A-Za-z0-9_-]{1,128}")))
             val base = "https://${database.host}"
             val refresh = identity.getString(if (password == null) "refresh_token" else "refreshToken")
+            val tokenExpires = signedIn + identity.getString(if (password == null) "expires_in" else "expiresIn").toLong() * 1_000
             repeat(2) {
                 val previous = (org.json.JSONTokener(request("$base/activeRoomIds/$owner.json?auth=$token")).nextValue() as? String)
                     ?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
@@ -97,23 +122,29 @@ internal class DriveFirebase private constructor(
                     }
                     val expiry = JSONObject(existing).getLong("expires")
                     if (expiry > System.currentTimeMillis()) {
-                        return DriveFirebase(base, token, previous, owner, identifier(), "$origin/#$previous", expiry, refresh)
+                        return DriveFirebase(base, key, token, tokenExpires, previous, owner, identifier(), "$origin/#$previous", expiry, refresh)
                     }
                 }
                 val room = identifier()
-                val expires = System.currentTimeMillis() + 40 * 60_000
+                val expires = System.currentTimeMillis() + DRIVE_ROOM_LIFETIME_MS
                 val update = JSONObject()
                     .put("activeRoomIds/$owner", room)
                     .put("rooms/$room", JSONObject().put("owner", owner).put("expires", expires))
                 if (previous != null) update.put("rooms/$previous", JSONObject.NULL)
                 try {
                     request("$base/.json?auth=$token", "PATCH", update)
-                    return DriveFirebase(base, token, room, owner, identifier(), "$origin/#$room", expires, refresh)
+                    return DriveFirebase(base, key, token, tokenExpires, room, owner, identifier(), "$origin/#$room", expires, refresh)
                 } catch (error: HttpFailure) {
                     if (error.status != 401 && error.status != 403) throw error
                 }
             }
             throw OpenFailure("방 생성 권한을 확인하세요. Firebase 규칙 배포와 hosts의 UID 등록이 필요합니다.")
+        }
+
+        private suspend fun refresh(apiKey: String, refreshToken: String): JSONObject {
+            val encoded = URLEncoder.encode(refreshToken, "UTF-8")
+            return JSONObject(request("https://securetoken.googleapis.com/v1/token?key=$apiKey", "POST",
+                "grant_type=refresh_token&refresh_token=$encoded", "application/x-www-form-urlencoded"))
         }
 
         private suspend fun request(url: String, method: String = "GET", body: Any? = null, contentType: String = "application/json"): String =

@@ -75,8 +75,6 @@ fun AppNavigationGraph(
             val uriHandler = LocalUriHandler.current
             DriveHostEntry(innerPadding, openYouTube = { navController.navigate(LoginDestination) }) {
                 DriveHostScreen(
-                    innerPadding = innerPadding,
-                    openSearch = { navController.navigate(SearchDestination) },
                     openSettings = {
                         if (getPlatform() == Platform.Android) showSettings = true
                         else navController.navigate(SettingsDestination)

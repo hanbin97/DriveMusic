@@ -2,32 +2,57 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>DriveMusic · 음악 신청</title>
-  <link rel="stylesheet" href="/guest.css">
-  <script type="module" src="/guest.mjs"></script>
+  <title>Playmate · 음악 신청</title>
+  <link rel="stylesheet" href="/guest.css?v=3">
+  <script type="module" src="/guest.mjs?v=3"></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>DriveMusic</h1>
-      <p id="connection" role="status">참여 방에 연결하는 중입니다.</p>
+      <h1>Playmate</h1>
+      <p id="connection" class="chip" role="status">참여 방에 연결하는 중입니다.</p>
     </header>
-    <form id="search">
-      <label for="query">곡 제목 또는 아티스트</label>
-      <div class="actions">
-        <input id="query" type="search" maxlength="80" required disabled>
-        <button id="search-button" disabled>검색</button>
-      </div>
-    </form>
-    <button id="popular" disabled>인기곡과 아티스트</button>
-    <p id="result-status" role="status"></p>
-    <ul id="artists" aria-label="인기 아티스트"></ul>
-    <ul id="songs" aria-label="곡 목록"></ul>
-    <h2>호스트 재생 대기열</h2>
-    <ol id="queue"></ol>
     <button id="retry" type="button" hidden>다시 연결</button>
+
+    <section id="panel-search" aria-label="검색">
+      <form id="search" class="search">
+        <input id="query" type="search" maxlength="80" required disabled placeholder="곡 제목 또는 아티스트" aria-label="곡 제목 또는 아티스트">
+        <button id="search-button" class="primary" disabled>검색</button>
+      </form>
+      <p id="result-status" role="status"></p>
+      <ul id="songs" class="songs" aria-label="검색 결과"></ul>
+    </section>
+
+    <section id="panel-library" aria-label="라이브러리" hidden>
+      <form id="library" class="search">
+        <input id="library-query" type="search" maxlength="80" disabled placeholder="공개 플레이리스트 검색" aria-label="공개 플레이리스트 검색">
+        <button id="library-button" class="primary" disabled>검색</button>
+      </form>
+      <p id="library-status" role="status"></p>
+      <ul id="playlists" aria-label="플레이리스트"></ul>
+      <div id="playlist" hidden>
+        <div class="heading">
+          <button id="playlist-back" type="button" aria-label="플레이리스트 목록으로">‹</button>
+          <h2 id="playlist-title"></h2>
+        </div>
+        <ul id="tracks" class="songs" aria-label="수록곡"></ul>
+        <button id="more" type="button" hidden>더 보기</button>
+      </div>
+    </section>
+
+    <section id="panel-queue" aria-label="대기열" hidden>
+      <h2>호스트 재생 대기열</h2>
+      <p id="queue-help" hidden>≡ 를 끌면 순서를 바꾸고, ✕ 를 누르면 대기열에서 빠집니다.</p>
+      <p id="queue-status" role="status"></p>
+      <ol id="queue"></ol>
+    </section>
   </main>
+  <nav>
+    <button id="tab-search" type="button" aria-pressed="true"><b aria-hidden="true">⌕</b>검색</button>
+    <button id="tab-library" type="button" aria-pressed="false"><b aria-hidden="true">♫</b>라이브러리</button>
+    <button id="tab-queue" type="button" aria-pressed="false"><b aria-hidden="true">≡</b><span id="queue-tab-label">대기열</span></button>
+  </nav>
 </body>
 </html>

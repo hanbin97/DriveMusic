@@ -41,9 +41,10 @@ internal class DriveFirebase private constructor(
         request(roomUrl("/slots/$slot/reply"), "PUT", reply)
     }
 
-    suspend fun publishQueue(titles: List<String>) {
-        if (titles.isEmpty()) request(roomUrl("/queue"), "DELETE")
-        else request(roomUrl("/queue"), "PUT", JSONArray(titles))
+    /** [entries] are (key, title) pairs, the playing one first. */
+    suspend fun publishQueue(entries: List<Pair<String, String>>) {
+        if (entries.isEmpty()) request(roomUrl("/queue"), "DELETE")
+        else request(roomUrl("/queue"), "PUT", JSONArray(entries.map { (key, title) -> JSONObject().put("key", key).put("title", title) }))
     }
 
     suspend fun close() {

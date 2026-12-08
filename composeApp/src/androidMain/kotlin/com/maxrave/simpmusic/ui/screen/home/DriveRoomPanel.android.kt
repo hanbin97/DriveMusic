@@ -88,9 +88,7 @@ internal actual fun DriveHostEntry(
         if (configured && !cookie.isNullOrBlank()) {
             val host = preferences.getString("host", "").orEmpty()
             val email = preferences.getString("email", "").orEmpty()
-            room.open(host, email, null, search, home, playlists, dataStore, player, credentials, automatic = true) {
-                player.driveQueue.value.take(12).map { (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160) }
-            }
+            room.open(host, email, null, search, home, playlists, dataStore, player, credentials, automatic = true)
         }
     }
 
@@ -268,9 +266,7 @@ private fun RoomConnectionForm(room: DriveRoomViewModel, state: DriveRoomViewMod
     Button(
         onClick = {
             focus.clearFocus()
-            room.open(host.trim(), email.trim(), password.ifBlank { null }, search, home, playlists, dataStore, player, credentials) {
-                player.driveQueue.value.take(12).map { (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160) }
-            }
+            room.open(host.trim(), email.trim(), password.ifBlank { null }, search, home, playlists, dataStore, player, credentials)
             password = ""
         },
         enabled = !state.busy && confirmed && host.isNotBlank() && email.isNotBlank() && (password.isNotBlank() || savedProfile),

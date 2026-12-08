@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { databaseOrigin, inviteId, makeRequest, pending, requestDelay, safeSongs } from "../public/room.mjs";
+import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs } from "../public/room.mjs";
 
 test("invite and database inputs are restricted to their expected origins", () => {
   assert.equal(inviteId("#" + "a".repeat(32)), "a".repeat(32));
@@ -16,7 +16,7 @@ test("request sequence, limits and pending response are matched", () => {
   assert.deepEqual(next, { seq: 3, kind: "search", value: "음악", at: { ".sv": "timestamp" } });
   assert.equal(pending({ request: next, reply: { seq: 2 } }), next);
   assert.equal(pending({ request: next, reply: { seq: 3 } }), null);
-  assert.throws(() => makeRequest({ seq: 200 }, "popular", "KR"));
+  assert.throws(() => makeRequest({ seq: 2000 }, "playlists", "drive"));
   assert.throws(() => makeRequest(null, "request", "https://example.com"));
   assert.throws(() => makeRequest(null, "search", "a".repeat(81)));
 });
@@ -32,4 +32,25 @@ test("an immediate request waits for the existing guest rate limit", () => {
   assert.equal(requestDelay({ at: 1000 }, 1500), 2600);
   assert.equal(requestDelay({ at: 1000 }, 4100), 0);
   assert.equal(requestDelay({ at: 1500 }, 1000), 3100);
+});
+
+test("queue edits, queue entries and preview links are validated", () => {
+  assert.equal(makeRequest(null, "remove", "0123abcd").value, "0123abcd");
+  assert.equal(makeRequest(null, "move", "0123abcd:89abcdef").kind, "move");
+  assert.throws(() => makeRequest(null, "remove", "nope"));
+  assert.throws(() => makeRequest(null, "move", "0123abcd"));
+  assert.deepEqual(safeQueue([{ key: "0123abcd", title: "A" }, { key: "bad", title: "B" }, null, "Old host"]),
+    [{ key: "0123abcd", title: "A" }, { title: "Old host" }]);
+  assert.deepEqual(safeQueue(null), []);
+  assert.match(previewUrl("dQw4w9WgXcQ"), /^https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ\?/);
+  assert.throws(() => previewUrl("../watch?v=x"));
+});
+
+test("playlist requests and results are validated", () => {
+  assert.equal(makeRequest(null, "tracks", "VLPL0123456789:12").kind, "tracks");
+  assert.throws(() => makeRequest(null, "tracks", "VLPL0123456789"));
+  assert.throws(() => makeRequest(null, "tracks", "../x:0"));
+  const valid = { id: "VLPL0123456789", title: "Drive", subtitle: "" };
+  assert.deepEqual(safePlaylists({ playlists: [null, { id: "a/b", title: "x" }, valid] }), [valid]);
+  assert.deepEqual(safePlaylists({}), []);
 });

@@ -17,7 +17,9 @@
 | Android 첫 실행과 자동 연결 | 구현. YouTube 로그인 후 Firebase 호스트 연결. Firebase 갱신 토큰은 Android Keystore로 보호하며 Firebase 비밀번호는 저장하지 않는다. |
 | Android 호스트 제어 | 구현. 현재 곡, 음질 등급, 이전·재생·다음, 신청 대기열·비우기, 설정을 제공하고 하단 버튼으로 홈·라이브러리·참여 QR을 전환한다(E2 디자인, 실기기 확인 전). |
 | 방 수와 QR | 구현. `activeRoomIds/{uid}`에서 현재 방을 찾고 유효하면 재사용한다. 만료된 방은 다음 방 생성 시 원자적으로 교체하며 QR이 바뀐다. 명시적으로 닫으면 방과 인덱스를 삭제한다. 음악이 재생되는 동안 만료 시각을 40분 뒤로 계속 연장하고, 재생이 멈춘 시점부터 40분 뒤에 만료된다. 연장에는 변경된 database 규칙 배포가 필요하다. |
-| 게스트 웹 | 구현. Firebase Hosting의 QR 링크를 열어 참여, 검색·인기곡 확인, 신청, 호스트 대기열 확인. 같은 브라우저와 Hosting 출처에서 익명 UID를 재사용하고 토큰을 갱신한다. 탭 복귀와 브라우저 재시작은 실기기에서 추가 확인한다. |
+| 게스트 웹 | 구현. Firebase Hosting의 QR 링크를 열어 참여한다. 하단 탭 **검색·라이브러리·대기열**로 나뉜다. 같은 브라우저와 Hosting 출처에서 익명 UID를 재사용하고 토큰을 갱신한다. 탭 복귀와 브라우저 재시작은 실기기에서 추가 확인한다. |
+| 게스트 대기열 편집·미리듣기 | 구현, 2026-12-08 배포·설치 완료, 실기기 확인 전. 검색 결과의 **미리듣기**는 `youtube-nocookie.com` 임베드를 연다(임베드를 막은 곡은 재생되지 않음). 참여자는 누구나 대기 중인 곡을 **제거**하거나 ≡ 를 끌어 순서를 바꿀 수 있고, 재생 중인 첫 곡은 고정이다. 대기열은 `{key,title}`로 게시하며 요청 종류 `remove`·`move`를 쓴다. 참여자당 요청 한도는 2000회다. **database 규칙을 먼저 배포한 뒤** 새 APK와 Hosting을 적용한다. |
+| 게스트 라이브러리 | 구현, 2026-12-08에 database 규칙·Hosting 배포와 APK 설치 완료, 사용자가 참가자 화면 동작을 확인. 참여자가 YouTube Music 공개 플레이리스트를 검색(첫 검색어 "드라이브", 최대 12개)하고, 열면 곡을 12곡씩(**더 보기**) 보며 미리듣기·신청한다. 수록곡은 첫 페이지만이다. 호스트 앱이 요청 `playlists`·`tracks`에 응답한다. 참여자 화면의 인기곡 기능은 뺐다. 로컬 가짜 데이터로 화면을 확인했고 웹 테스트 7개, 규칙 검사 63개, Android debug 빌드와 JVM 테스트를 통과했다. database 규칙 → APK → Hosting 순서로 적용한다. Hosting은 `Cache-Control: no-cache`와 `?v=3` 자산 주소로 이전 화면이 남지 않게 한다. |
 | Premium 재생 | 호스트가 같은 YouTube 계정의 활성 Premium 상태를 직접 확인한다. 게스트 곡은 Opus itag 774 우선, AAC itag 141 대체이며 둘 다 없으면 건너뛴다. 호스트 직접 재생은 SimpMusic의 기존 경로를 쓴다. |
 | 검색 성능 | 구현. 호스트에서 첫 페이지의 제한된 결과를 반환하고, 웹 응답 폴링을 짧게 시작해 점진적으로 늘린다. |
 | 데이터 정리 | 호스트가 종료하거나 만료 방을 교체할 때 관리 대상 방을 정리한다. 기존 테스트 방 및 기존 익명 Authentication 계정의 일괄 삭제는 수행하지 않았다. 앱 강제 종료 뒤 방은 서버에서 만료될 때 입장이 막히며, 이전 앱이 남긴 방은 별도 정리가 필요할 수 있다. |
@@ -39,9 +41,10 @@
 ## 코드 위치와 실행 방법
 
 - 호스트 화면과 플랫폼 진입점은 `composeApp/src/{commonMain,androidMain}/kotlin/com/maxrave/simpmusic/ui/screen/home/`에 있다. Android의 `DriveRoomViewModel.kt`는 요청 폴링, `DriveFirebase.kt`는 방과 인증 REST 통신, `DriveRoomCredentials.kt`는 저장된 인증 정보를 담당한다.
-- 재생과 큐는 `SharedViewModel.kt`, `DrivePlaybackEvents.kt`, 고정 Core 서브모듈에 적용되는 `patches/drivemusic-guest-*.patch`를 본다. Core를 새로 받으면 패치를 한 번 적용한다.
+- 재생과 큐는 `SharedViewModel.kt`, `DrivePlaybackEvents.kt`, 고정 Core 서브모듈에 적용되는 `patches/drivemusic-*.patch`를 본다. Core를 새로 받으면 패치를 한 번 적용한다.
 - 게스트 웹과 방 테스트는 `firebase/public/`, `firebase/test/`에 있다. `firebase/database.rules.json`은 호스트 권한, 방 인덱스와 12개 슬롯의 경계를 적용한다.
-- JDK 21, Android SDK 37.2와 재귀 서브모듈을 준비한다. 새 체크아웃에서 `git -C core apply ../patches/drivemusic-guest-audio.patch ../patches/drivemusic-guest-search.patch`를 적용한다.
+- JDK 21, Android SDK 37.2와 재귀 서브모듈을 준비한다. 새 체크아웃에서 `git -C core apply ../patches/drivemusic-guest-audio.patch ../patches/drivemusic-guest-search.patch ../patches/drivemusic-premium-audio.patch`를 적용한다.
+- `drivemusic-premium-audio.patch`: 추출 도구가 거절하는 Music Premium 전용 곡은 로그인한 웹 플레이어 응답의 암호를 직접 풀어 오디오 주소를 만든다. YouTube 요청 헤더(쿠키 포함)를 기기 로그에 남기던 기록도 끈다. 2026-12-08 Galaxy S22+에서 itag 774 해석을 확인했다.
 - Windows 빌드는 `.\gradlew.bat --no-daemon :androidApp:assembleDebug :composeApp:jvmTest`를 사용한다. 범용 APK의 기본 경로는 `androidApp/build/outputs/apk/debug/androidApp-universal-debug.apk`다. 같은 서명의 APK로 업데이트하면 기존 앱 데이터를 유지할 수 있다. GitHub Actions의 DriveMusic migration check에서도 디버그 APK를 만든다.
 - 웹은 `node --test firebase/test/*.test.mjs`로 확인한다. Realtime Database 에뮬레이터를 `127.0.0.1:19000`에 띄우고 `node firebase/test/rules.mjs`를 실행한다. 테스트는 데모 프로젝트를 사용한다.
 - 운영 Firebase 프로젝트 ID는 `drivemusic-bb1f7`이다. 이메일/비밀번호 및 익명 인증을 켜고 `hosts/{호스트 UID}`에 불리언 `true`를 둔다. Firebase 호스트 계정과 YouTube 로그인은 별개로 관리한다. Firebase 호스트 계정을 바꾸면 새 UID를 허용 목록에 추가한다.

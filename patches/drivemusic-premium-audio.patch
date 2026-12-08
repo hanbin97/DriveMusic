@@ -1,0 +1,305 @@
+diff --git a/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.android.kt b/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.android.kt
+index d7eddb8..676ceac 100644
+--- a/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.android.kt
++++ b/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.android.kt
+@@ -65,6 +65,14 @@ actual class Extractor {
+         return braveStreams(videoId)
+     }
+ 
++    actual fun webPlayerData(): Pair<String, Int>? = faradayDecoder.webPlayerData()
++
++    actual fun solveCiphers(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>? = faradayDecoder.solve(playerId, signatures, nParameters)
++
+     actual fun liveHlsUrl(videoId: String): String? {
+         // The same three tiers as newPipePlayer, in the same order and for the same reasons.
+         YoutubeApiDecoder.setLocalDecoder(faradayDecoder)
+diff --git a/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt b/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
+index 2cef4f8..529f3bd 100644
+--- a/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
++++ b/service/kotlinYtmusicScraper/src/androidMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
+@@ -95,6 +95,19 @@ internal class FaradayJsDecoder : YoutubeJavaScriptDecoder {
+         return YoutubeApiDecoder.BatchDecodeResult(result.signatures, result.nParameters)
+     }
+ 
++    fun webPlayerData(): Pair<String, Int>? =
++        runCatching { runBlocking { engine.playerInfo() } }.getOrNull()?.let { it.playerId to it.signatureTimestamp }
++
++    fun solve(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>? =
++        runCatching { runBlocking { engine.decode(playerId, signatures, nParameters) } }
++            .getOrNull()
++            ?.takeIf { result -> signatures.all { it in result.signatures } && nParameters.all { it in result.nParameters } }
++            ?.let { it.signatures to it.nParameters }
++
+     /** Discard the cached player table and solver after the CDN rejected a URL we deciphered. */
+     fun invalidate() = runBlocking { engine.invalidate() }
+ 
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+index c21ff55..d749945 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+@@ -1437,7 +1437,6 @@ class YouTube {
+                         ?.ytConfigData
+                         ?.visitorData
+             Logger.d(TAG, "Visitor Data $visitorData")
+-            Logger.d(TAG, "New Cookie $cookie")
+             Logger.d(TAG, "Playback Tracking $playbackTracking")
+             return Triple(cookie, visitorData ?: this@YouTube.visitorData ?: "", playbackTracking)
+         } catch (e: Exception) {
+@@ -1553,6 +1552,74 @@ class YouTube {
+         }
+     }
+ 
++    /**
++     * Audio for tracks the extractors refuse, such as Music Premium ones: ask as the signed-in web
++     * player and solve its ciphers here. YouTube still decides what this account may receive.
++     */
++    private suspend fun signedInAudioPlayer(
++        videoId: String,
++        playlistId: String?,
++        cpn: String,
++        tempRes: PlayerResponse,
++    ): PlayerResponse? {
++        if (tempRes.playabilityStatus.status != "OK" || ytMusic.cookie.isNullOrEmpty()) return null
++        val (playerId, signatureTimestamp) = ytMusic.webPlayerData() ?: return null
++        val response =
++            ytMusic
++                .player(WEB_REMIX, videoId, playlistId, cpn, signatureTimestamp)
++                .body<PlayerResponse>()
++        val formats = response.streamingData?.adaptiveFormats.orEmpty()
++        val audio = formats.filter { it.itag in SIGNED_IN_AUDIO_ITAGS }
++        Logger.d(
++            TAG,
++            "signed-in audio for $videoId: status=${response.playabilityStatus.status} " +
++                audio.joinToString { "${it.itag}(url=${it.url != null},cipher=${!it.signatureCipher.isNullOrEmpty()})" },
++        )
++
++        // itag -> (url, signature, signature parameter name)
++        val sources =
++            audio
++                .mapNotNull { format ->
++                    val direct = format.url
++                    if (direct != null) return@mapNotNull format.itag to Triple(direct, null, null)
++                    val cipher = parseQueryString(format.signatureCipher.orEmpty())
++                    val url = cipher["url"] ?: return@mapNotNull null
++                    val signature = cipher["s"] ?: return@mapNotNull null
++                    format.itag to Triple(url, signature, cipher["sp"] ?: "signature")
++                }.toMap()
++        if (sources.isEmpty()) return null
++        val signatures = sources.values.mapNotNull { it.second }.distinct()
++        val nParameters = sources.values.mapNotNull { URLBuilder(it.first).parameters["n"] }.distinct()
++        val (solvedSignatures, solvedN) =
++            ytMusic.solveCiphers(playerId, signatures, nParameters)
++                ?: run {
++                    Logger.w(TAG, "signed-in audio for $videoId: ciphers not solved")
++                    return null
++                }
++        val urls =
++            sources.mapValues { (_, source) ->
++                val (url, signature, parameter) = source
++                URLBuilder(url)
++                    .apply {
++                        if (signature != null && parameter != null) parameters[parameter] = solvedSignatures.getValue(signature)
++                        parameters["n"]?.let { parameters["n"] = solvedN.getValue(it) }
++                    }.buildString()
++            }
++        if (is403Url(urls.values.first())) {
++            Logger.w(TAG, "signed-in audio for $videoId: stream URL refused")
++            return null
++        }
++        Logger.d(TAG, "signed-in audio for $videoId: ready ${urls.keys}")
++        return tempRes.copy(
++            streamingData =
++                response.streamingData?.copy(
++                    formats = emptyList(),
++                    adaptiveFormats = formats.map { it.copy(url = urls[it.itag]) },
++                    hlsManifestUrl = null,
++                ),
++        )
++    }
++
+     fun isManifestUrl(url: String): Boolean = url.contains(".m3u8") || url.contains(".mpd") || url.contains("manifest")
+ 
+     /**
+@@ -1718,7 +1785,9 @@ class YouTube {
+                 return@runCatching Triple(cpn, tempRes.asLiveStream(liveHlsUrl), MediaType.Video)
+             }
+ 
+-            val response = newPipePlayer(videoId, tempRes, preferredAudioLanguage)
++            val response =
++                newPipePlayer(videoId, tempRes, preferredAudioLanguage)
++                    ?: signedInAudioPlayer(videoId, playlistId, cpn, tempRes)
+             if (response != null) {
+                 decodedSigResponse = response
+                 Logger.d(TAG, "YouTube Player found URL")
+@@ -2483,6 +2552,8 @@ class YouTube {
+     companion object {
+         const val MAX_GET_QUEUE_SIZE = 1000
+ 
++        private val SIGNED_IN_AUDIO_ITAGS = setOf(774, 141, 251, 140)
++
+         // Visitor data is a base64 protobuf: bytes 0x0a 0x0b (field 1, length 11) then an 11-char
+         // id. "Cg" is fixed; the third char encodes the top 2 bits of the id's first byte, so it is
+         // "s" for a digit or "-" and "t" for a letter or "_" ("u"/"v" only for a non-ASCII byte).
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
+index 2ea17f1..683d91a 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
+@@ -30,7 +30,6 @@ import com.maxrave.kotlinytmusicscraper.models.response.DownloadProgress
+ import com.maxrave.kotlinytmusicscraper.models.response.RemoteConfig
+ import com.maxrave.kotlinytmusicscraper.utils.parseCookieString
+ import com.maxrave.kotlinytmusicscraper.utils.sha1
+-import com.maxrave.ktorext.curl.CurlLogger
+ import com.maxrave.ktorext.encoding.brotli
+ import com.maxrave.ktorext.getEngine
+ import com.maxrave.logger.Logger
+@@ -44,8 +43,6 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+ import io.ktor.client.plugins.contentnegotiation.exclude
+ import io.ktor.client.plugins.defaultRequest
+ import io.ktor.client.plugins.logging.DEFAULT
+-import io.ktor.client.plugins.logging.LogLevel
+-import io.ktor.client.plugins.logging.Logging
+ import io.ktor.client.request.HttpRequestBuilder
+ import io.ktor.client.request.accept
+ import io.ktor.client.request.get
+@@ -171,9 +168,6 @@ class Ytmusic {
+     private fun createClient() =
+         HttpClient(getEngine()) {
+             expectSuccess = true
+-            install(CurlLogger) {
+-                logger = { Logger.d(TAG, it) }
+-            }
+             // Every rejected sign-in on this client lands in the app log in one place. Host and path
+             // only: the query and headers carry the cookie and the account.
+             HttpResponseValidator {
+@@ -190,10 +184,6 @@ class Ytmusic {
+                 checkHttpMethod = false
+                 allowHttpsDowngrade = true
+             }
+-            install(Logging) {
+-                logger = io.ktor.client.plugins.logging.Logger.DEFAULT
+-                level = LogLevel.ALL
+-            }
+             install(ContentNegotiation) {
+                 protobuf()
+                 json(
+@@ -256,7 +246,6 @@ class Ytmusic {
+                     val currentTime = now().toInstant(TimeZone.currentSystemDefault()).epochSeconds / 1000
+                     val sapisidCookie = cookieMap["SAPISID"] ?: cookieMap["__Secure-3PAPISID"]
+                     val sapisidHash = sha1("$currentTime $sapisidCookie https://music.youtube.com")
+-                    Logger.d(TAG, "SAPI SID Hash: SAPISIDHASH ${currentTime}_$sapisidHash")
+                     append("Authorization", "SAPISIDHASH ${currentTime}_$sapisidHash")
+                 }
+             }
+@@ -272,7 +261,6 @@ class Ytmusic {
+             val currentTime = now().toInstant(TimeZone.currentSystemDefault()).epochSeconds / 1000
+             val sapisidCookie = cookieMap["SAPISID"] ?: cookieMap["__Secure-3PAPISID"]
+             val sapisidHash = sha1("$currentTime $sapisidCookie https://music.youtube.com")
+-            Logger.d(TAG, "SAPI SID Hash: SAPISIDHASH ${currentTime}_$sapisidHash")
+             "SAPISIDHASH ${currentTime}_$sapisidHash"
+         }
+ 
+@@ -280,6 +268,14 @@ class Ytmusic {
+ 
+     fun getLiveHlsUrl(videoId: String): String? = extractor.liveHlsUrl(videoId)
+ 
++    fun webPlayerData() = extractor.webPlayerData()
++
++    fun solveCiphers(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ) = extractor.solveCiphers(playerId, signatures, nParameters)
++
+     fun mergeAudioVideoDownload(filePath: String): DownloadProgress = extractor.mergeAudioVideoDownload(filePath)
+ 
+     fun saveAudioWithThumbnail(
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.kt
+index 23f86bb..e17f7c5 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.kt
+@@ -26,4 +26,14 @@ expect class Extractor() {
+      * live stream never carries, so a perfectly good live extraction looked like a failed one.
+      */
+     fun liveHlsUrl(videoId: String): String?
++
++    /** Id and signature timestamp of the web player whose ciphers [solveCiphers] can solve. */
++    fun webPlayerData(): Pair<String, Int>?
++
++    /** Solved signatures and n parameters, or null unless every one of them was solved. */
++    fun solveCiphers(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>?
+ }
+\ No newline at end of file
+diff --git a/service/kotlinYtmusicScraper/src/iosMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.ios.kt b/service/kotlinYtmusicScraper/src/iosMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.ios.kt
+index bec00c7..c005be4 100644
+--- a/service/kotlinYtmusicScraper/src/iosMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.ios.kt
++++ b/service/kotlinYtmusicScraper/src/iosMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.ios.kt
+@@ -13,6 +13,14 @@ actual class Extractor {
+ 
+     actual fun liveHlsUrl(videoId: String): String? = null
+ 
++    actual fun webPlayerData(): Pair<String, Int>? = null
++
++    actual fun solveCiphers(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>? = null
++
+     actual fun mergeAudioVideoDownload(filePath: String): DownloadProgress = DownloadProgress.failed("Not supported on iOS")
+ 
+     actual fun saveAudioWithThumbnail(
+diff --git a/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.jvm.kt b/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.jvm.kt
+index 34ae04b..2e0d0aa 100644
+--- a/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.jvm.kt
++++ b/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/Extractor.jvm.kt
+@@ -60,6 +60,14 @@ actual class Extractor {
+         return braveStreams(videoId)
+     }
+ 
++    actual fun webPlayerData(): Pair<String, Int>? = faradayDecoder.webPlayerData()
++
++    actual fun solveCiphers(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>? = faradayDecoder.solve(playerId, signatures, nParameters)
++
+     actual fun liveHlsUrl(videoId: String): String? {
+         // The same three tiers as newPipePlayer, in the same order and for the same reasons.
+         YoutubeApiDecoder.setLocalDecoder(faradayDecoder)
+diff --git a/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt b/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
+index 2cef4f8..529f3bd 100644
+--- a/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
++++ b/service/kotlinYtmusicScraper/src/jvmMain/kotlin/com/maxrave/kotlinytmusicscraper/extractor/FaradayJsDecoder.kt
+@@ -95,6 +95,19 @@ internal class FaradayJsDecoder : YoutubeJavaScriptDecoder {
+         return YoutubeApiDecoder.BatchDecodeResult(result.signatures, result.nParameters)
+     }
+ 
++    fun webPlayerData(): Pair<String, Int>? =
++        runCatching { runBlocking { engine.playerInfo() } }.getOrNull()?.let { it.playerId to it.signatureTimestamp }
++
++    fun solve(
++        playerId: String,
++        signatures: List<String>,
++        nParameters: List<String>,
++    ): Pair<Map<String, String>, Map<String, String>>? =
++        runCatching { runBlocking { engine.decode(playerId, signatures, nParameters) } }
++            .getOrNull()
++            ?.takeIf { result -> signatures.all { it in result.signatures } && nParameters.all { it in result.nParameters } }
++            ?.let { it.signatures to it.nParameters }
++
+     /** Discard the cached player table and solver after the CDN rejected a URL we deciphered. */
+     fun invalidate() = runBlocking { engine.invalidate() }
+ 

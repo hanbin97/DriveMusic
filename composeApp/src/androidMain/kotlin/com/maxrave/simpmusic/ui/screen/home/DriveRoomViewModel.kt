@@ -1,5 +1,6 @@
 package com.maxrave.simpmusic.ui.screen.home
 
+import com.maxrave.domain.data.model.browse.album.Track
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.maxrave.domain.data.player.DriveGuestAudio
@@ -43,10 +44,13 @@ internal class DriveRoomViewModel : ViewModel() {
     private var triedAutoConnect = false
     private var polling: Job? = null
     private var popular: JSONObject? = null
+    // The playlist a guest is paging through, so each page does not load it again.
+    private var openPlaylist: Pair<String, List<Track>>? = null
     private data class SongInfo(val title: String, val artist: String, val duration: String?)
     private val songInfo = linkedMapOf<String, SongInfo>()
     private var stopGuestTracks: (() -> Unit)? = null
     private val videoId = Regex("[A-Za-z0-9_-]{11}")
+    private val playlistId = Regex("[A-Za-z0-9_-]{2,64}")
 
     fun open(
         host: String,
@@ -59,7 +63,6 @@ internal class DriveRoomViewModel : ViewModel() {
         player: SharedViewModel,
         credentials: DriveRoomCredentials,
         automatic: Boolean = false,
-        queueTitles: () -> List<String>,
     ) {
         if (_state.value.busy || room != null || (automatic && triedAutoConnect)) return
         triedAutoConnect = true
@@ -87,10 +90,11 @@ internal class DriveRoomViewModel : ViewModel() {
                 }
                 room = client
                 popular = null
+                openPlaylist = null
                 songInfo.clear()
                 _state.value = RoomState(link = client.link, expires = client.expires)
                 polling = launch {
-                    poll(client, search, home, playlists, queueTitles, dataStore, player) { token ->
+                    poll(client, search, home, playlists, dataStore, player) { token ->
                         withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
                     }
                 }
@@ -133,7 +137,6 @@ internal class DriveRoomViewModel : ViewModel() {
         search: SearchRepository,
         home: HomeRepository,
         playlists: PlaylistRepository,
-        queueTitles: () -> List<String>,
         dataStore: DataStoreManager,
         player: SharedViewModel,
         saveRefreshToken: suspend (String) -> Unit,
@@ -143,7 +146,7 @@ internal class DriveRoomViewModel : ViewModel() {
         var savedRefreshToken = client.refreshToken
         val attempted = mutableMapOf<String, JSONObject>()
         var pause = roomPollIntervalMs
-        var publishedQueue = emptyList<String>()
+        var publishedQueue = emptyList<Pair<String, String>>()
         var endReason = "참여 방이 만료되었습니다."
         while (System.currentTimeMillis() < client.expires) {
             try {
@@ -170,11 +173,16 @@ internal class DriveRoomViewModel : ViewModel() {
                     }
                 }
                 val slots = client.read().opt("slots")
-                val queue = queueTitles()
-                if (queue != publishedQueue) {
-                    client.publishQueue(queue)
-                    publishedQueue = queue
+                suspend fun publishQueue() {
+                    val queue = player.driveQueue.value.take(12).map {
+                        it.key to (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160)
+                    }
+                    if (queue != publishedQueue) {
+                        client.publishQueue(queue)
+                        publishedQueue = queue
+                    }
                 }
+                publishQueue()
                 val guests = (0..11).mapNotNull { index ->
                     val slot = when (slots) {
                         is JSONObject -> slots.optJSONObject(index.toString())
@@ -203,7 +211,22 @@ internal class DriveRoomViewModel : ViewModel() {
                 queued.forEach { (slot, request) ->
                     val seq = request.getInt("seq")
                     val reply = attempted[slot]?.takeIf { it.optInt("seq") == seq }
-                        ?: answer(request, search, home, playlists) { id ->
+                        ?: answer(request, search, home, playlists, edit = { kind, value ->
+                            val changed = if (kind == "remove") {
+                                player.removeDriveRequest(value)
+                            } else {
+                                player.moveDriveRequest(value.substringBefore(':'), value.substringAfter(':'))
+                            }
+                            // Published before the reply, so the guest who asked never sees the old order again.
+                            publishQueue()
+                            response(
+                                when {
+                                    !changed -> "대기열이 바뀌었습니다. 다시 확인해 주세요."
+                                    kind == "remove" -> "대기열에서 뺐습니다."
+                                    else -> "순서를 바꿨습니다."
+                                },
+                            )
+                        }) { id ->
                             val key = DriveGuestAudio.key(client.audioSessionId, id)
                             if (DriveGuestAudio.verifiedVideoId(key, dataStore.cookie.first()) != id) {
                                 response("호스트의 로그인 또는 Premium 확인이 만료되었습니다.")
@@ -250,6 +273,7 @@ internal class DriveRoomViewModel : ViewModel() {
         search: SearchRepository,
         home: HomeRepository,
         playlists: PlaylistRepository,
+        edit: suspend (kind: String, value: String) -> JSONObject,
         enqueue: suspend (String) -> JSONObject,
     ): JSONObject = try {
         withTimeoutOrNull(10_000) {
@@ -268,8 +292,11 @@ internal class DriveRoomViewModel : ViewModel() {
                     }
                     response(if (results.length() == 0) "검색 결과가 없습니다." else "검색 결과").put("songs", results)
                 }
+                "playlists" -> findPlaylists(request.getString("value").trim(), search)
+                "tracks" -> playlistPage(request.getString("value"), playlists)
                 "popular" -> JSONObject((popular ?: charts(home, playlists).also { popular = it }).toString())
                 "request" -> enqueue(request.getString("value"))
+                "remove", "move" -> edit(request.getString("kind"), request.getString("value"))
                 else -> response("지원하지 않는 요청입니다.")
             }
         } ?: response("응답 시간이 초과되었습니다. 다시 시도하세요.")
@@ -277,6 +304,38 @@ internal class DriveRoomViewModel : ViewModel() {
         throw cancelled
     } catch (_: Exception) {
         response("곡 정보를 불러오지 못했습니다. 다시 시도하세요.")
+    }
+
+    private suspend fun findPlaylists(query: String, search: SearchRepository): JSONObject {
+        if (query.isEmpty()) return response("검색어를 입력하세요.")
+        val result = search.getSearchDataPlaylist(query).firstOrNull()
+        if (result !is Resource.Success) return response("검색에 실패했습니다. 잠시 후 다시 시도하세요.")
+        val found = JSONArray()
+        result.data.orEmpty().asSequence().filter { it.browseId.matches(playlistId) }.distinctBy { it.browseId }.take(12).forEach {
+            val subtitle = listOf(it.author, it.itemCount).filter(String::isNotBlank).joinToString(" · ")
+            found.put(JSONObject().put("id", it.browseId).put("title", it.title.take(160)).put("subtitle", subtitle.take(120)))
+        }
+        return response(if (found.length() == 0) "검색 결과가 없습니다." else "플레이리스트").put("playlists", found)
+    }
+
+    /** [value] is "playlistId:offset". Only the playlist's first page of tracks is offered. */
+    private suspend fun playlistPage(value: String, playlists: PlaylistRepository): JSONObject {
+        val id = value.substringBefore(':')
+        val offset = value.substringAfter(':', "0").toIntOrNull() ?: 0
+        if (!id.matches(playlistId) || offset < 0) return response("지원하지 않는 요청입니다.")
+        val tracks = openPlaylist?.takeIf { it.first == id }?.second ?: run {
+            val result = playlists.getPlaylistData(id, "").firstOrNull { it is Resource.Success || it is Resource.Error }
+            if (result !is Resource.Success) return response("수록곡을 불러오지 못했습니다. 다시 시도하세요.")
+            // Not filtered on isAvailable: the playlist parser sets it to false for every track.
+            result.data?.first?.tracks.orEmpty().filter { it.videoId.matches(videoId) }.also { openPlaylist = id to it }
+        }
+        val page = JSONArray()
+        tracks.drop(offset).take(12).forEach {
+            page.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
+        }
+        return response(if (page.length() == 0) "표시할 수 있는 곡이 없습니다." else "수록곡")
+            .put("songs", page)
+            .put("more", offset + 12 < tracks.size)
     }
 
     private suspend fun charts(home: HomeRepository, playlists: PlaylistRepository): JSONObject {

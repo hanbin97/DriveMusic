@@ -75,7 +75,8 @@ internal class DriveLibraryViewModel : ViewModel() {
             val result = playlists.getPlaylistData(playlist.id, playlist.title)
                 .firstOrNull { it is Resource.Success || it is Resource.Error }
             if (result !is Resource.Success) return@load "수록곡을 불러오지 못했습니다. 목록으로 돌아가 다시 시도하세요."
-            tracks = result.data?.first?.tracks.orEmpty().filter { it.isAvailable && it.videoId.isNotBlank() }
+            // Not filtered on isAvailable: the playlist parser sets it to false for every track.
+            tracks = result.data?.first?.tracks.orEmpty().filter { it.videoId.isNotBlank() }
             val songs = tracks.map { track ->
                 DriveSong(
                     title = track.title,

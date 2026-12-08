@@ -1028,6 +1028,16 @@ class SharedViewModel(
         return true
     }
 
+    fun removeDriveRequest(key: String): Boolean {
+        _driveQueue.value = _driveQueue.value.withoutDriveKey(key) ?: return false
+        return true
+    }
+
+    fun moveDriveRequest(key: String, afterKey: String): Boolean {
+        _driveQueue.value = _driveQueue.value.movedDriveKey(key, afterKey) ?: return false
+        return true
+    }
+
     fun clearDriveGuestRequests(room: String) {
         val queue = _driveQueue.value
         val skipCurrent = queue.firstOrNull()?.room == room
@@ -2561,6 +2571,7 @@ data class DriveRequest(
     val displayTitle: String? = null,
     val displayArtist: String? = null,
     val displayDuration: String? = null,
+    val key: String = newDriveKey(),
 )
 
 sealed class UIEvent {

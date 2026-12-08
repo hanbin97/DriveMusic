@@ -30,7 +30,7 @@ jobs:
           cache: gradle
 
       - name: Apply DriveMusic patches to pinned Core
-        run: git -C core apply ../patches/drivemusic-guest-audio.patch ../patches/drivemusic-guest-search.patch
+        run: git -C core apply ../patches/drivemusic-guest-audio.patch ../patches/drivemusic-guest-search.patch ../patches/drivemusic-premium-audio.patch
 
       - name: Build Android debug APK
         run: ./gradlew --no-daemon androidApp:assembleDebug

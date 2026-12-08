@@ -1,13 +1,22 @@
-import { databaseOrigin, inviteId, makeRequest, pending, requestDelay, safeSongs } from "./room.mjs";
+import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs } from "./room.mjs?v=3";
 
 const find = id => document.getElementById(id);
 const connection = find("connection");
 const status = find("result-status");
 const resultSongs = find("songs");
-const resultArtists = find("artists");
 const query = find("query");
+const libraryStatus = find("library-status");
+const libraryQuery = find("library-query");
+const playlistList = find("playlists");
+const playlistView = find("playlist");
+const trackList = find("tracks");
+const more = find("more");
 const retry = find("retry");
-const controls = [query, find("search-button"), find("popular")];
+const queueList = find("queue");
+const queueStatus = find("queue-status");
+const queueHelp = find("queue-help");
+const controls = [query, find("search-button"), libraryQuery, find("library-button"), more];
+const firstPlaylistQuery = "드라이브";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let database;
 let apiKey;
@@ -17,10 +26,18 @@ let authenticating;
 let session;
 let active = false;
 let busy = false;
+let queueShown = "";
+let dragging = false;
+let closePreview = () => {};
+let previewing;
+let libraryOpened = false;
+let openedList;
+let loadedTracks = 0;
 
 function setControls() {
-  for (const element of [...controls, ...resultSongs.querySelectorAll("button"), ...resultArtists.querySelectorAll("button")]) {
-    element.disabled = !active || busy;
+  for (const element of [...controls, ...[resultSongs, playlistList, trackList, queueList].flatMap(list => [...list.querySelectorAll("button")])]) {
+    // Listening to a preview does not talk to the host, so it never has to wait.
+    element.disabled = element.className !== "preview" && (!active || busy);
   }
 }
 
@@ -116,29 +133,145 @@ async function connect() {
     catch (error) { status.textContent = error.message; }
     finally { busy = false; }
   } else if (snapshot.value?.reply) {
-    show(snapshot.value.reply, snapshot.value.request?.kind);
+    // Playlist pages belong to a screen that a reload has closed.
+    if (snapshot.value.request?.kind !== "tracks") show(snapshot.value.reply, snapshot.value.request);
   }
   setControls();
 }
 
 async function refreshQueue() {
-  const list = find("queue");
   while (active) {
     try {
-      const result = await db("queue");
-      if (result.ok) {
-        const rows = Array.isArray(result.value) ? result.value.filter(title => typeof title === "string").slice(0, 12) : [];
-        list.replaceChildren(...(rows.length ? rows : ["대기 중인 곡이 없습니다."]).map(title => {
-          const row = document.createElement("li");
-          row.textContent = title;
-          return row;
-        }));
-      }
+      if (!document.hidden) await loadQueue();
     } catch {
       // A temporary connection error preserves the last visible queue.
     }
-    await sleep(6000);
+    await sleep(2000);
   }
+}
+
+async function loadQueue(force = false) {
+  const result = await db("queue");
+  // Redrawing would pull the row out from under a finger, or undo a move still being sent.
+  if (!result.ok || dragging || (busy && !force)) return;
+  const entries = safeQueue(result.value);
+  const signature = JSON.stringify(entries);
+  if (!force && signature === queueShown) return;
+  queueShown = signature;
+  renderQueue(entries);
+}
+
+function renderQueue(entries) {
+  find("queue-tab-label").textContent = entries.length ? `대기열 ${entries.length}` : "대기열";
+  queueHelp.hidden = !entries.slice(1).some(entry => entry.key);
+  if (!entries.length) {
+    const row = document.createElement("li");
+    row.textContent = "대기 중인 곡이 없습니다.";
+    queueList.replaceChildren(row);
+    return;
+  }
+  queueList.replaceChildren(...entries.map((entry, index) => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    title.textContent = entry.title;
+    if (!entry.key) {
+      row.append(title);
+      return row;
+    }
+    row.setAttribute("data-key", entry.key);
+    // The first entry is the one playing now: it stays where it is.
+    if (index === 0) {
+      const now = document.createElement("small");
+      now.textContent = "재생 중";
+      title.append(now);
+      row.append(title);
+      return row;
+    }
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "handle";
+    handle.textContent = "≡";
+    handle.setAttribute("aria-label", `${entry.title} 순서 바꾸기. 위아래 화살표 키로도 옮깁니다.`);
+    handle.onpointerdown = event => startDrag(event, row);
+    handle.onkeydown = event => moveByKey(event, row);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove";
+    remove.textContent = "✕";
+    remove.setAttribute("aria-label", `${entry.title} 제거`);
+    remove.onclick = () => {
+      if (window.confirm(`‘${entry.title}’ 곡을 대기열에서 뺄까요?`)) void editQueue("remove", entry.key);
+    };
+    handle.disabled = remove.disabled = busy;
+    row.append(title, remove, handle);
+    return row;
+  }));
+}
+
+const keyOf = row => row?.getAttribute("data-key");
+
+function sendMove(row, before) {
+  const after = keyOf(row.previousElementSibling);
+  if (after && after !== before) void editQueue("move", `${keyOf(row)}:${after}`);
+}
+
+function startDrag(event, row) {
+  if (busy || !active || dragging) return;
+  event.preventDefault();
+  dragging = true;
+  const before = keyOf(row.previousElementSibling);
+  const original = [...queueList.children];
+  const middle = element => {
+    const box = element.getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+  row.classList.add("dragging");
+  const follow = move => {
+    if (move.pointerId !== event.pointerId) return;
+    // The first row is the playing one and nothing goes above it.
+    while (row.previousElementSibling?.previousElementSibling && move.clientY < middle(row.previousElementSibling)) {
+      queueList.insertBefore(row.previousElementSibling, row.nextElementSibling);
+    }
+    while (row.nextElementSibling && move.clientY > middle(row.nextElementSibling)) {
+      queueList.insertBefore(row.nextElementSibling, row);
+    }
+    if (move.clientY < 60) window.scrollBy(0, -12);
+    if (move.clientY > window.innerHeight - 100) window.scrollBy(0, 12);
+  };
+  const finish = end => {
+    if (end.pointerId !== event.pointerId) return;
+    window.removeEventListener("pointermove", follow);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    row.classList.remove("dragging");
+    dragging = false;
+    if (end.type === "pointercancel") queueList.replaceChildren(...original);
+    else sendMove(row, before);
+  };
+  window.addEventListener("pointermove", follow);
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+}
+
+function moveByKey(event, row) {
+  const up = event.key === "ArrowUp";
+  if ((!up && event.key !== "ArrowDown") || busy || !active) return;
+  event.preventDefault();
+  const rows = [...queueList.children];
+  const index = rows.indexOf(row);
+  const target = up ? index - 1 : index + 1;
+  if (target < 1 || target >= rows.length) return;
+  const before = keyOf(row.previousElementSibling);
+  queueList.insertBefore(row, up ? rows[target] : rows[target].nextElementSibling);
+  sendMove(row, before);
+}
+
+async function editQueue(kind, value) {
+  if (busy || !active) return;
+  queueStatus.textContent = "반영하는 중입니다.";
+  await submit(kind, value, queueStatus);
+  try { await loadQueue(true); } catch { queueShown = ""; }
+  setControls();
 }
 
 async function heartbeat() {
@@ -157,44 +290,124 @@ async function heartbeat() {
   }
 }
 
-function show(reply, kind) {
-  status.textContent = reply.message || "응답을 받았습니다.";
-  if (kind === "request") return;
-  resultSongs.replaceChildren();
-  resultArtists.replaceChildren();
-  for (const artist of Array.isArray(reply.artists) ? reply.artists.slice(0, 8) : []) {
-    if (typeof artist !== "string") continue;
-    const row = document.createElement("li");
-    const button = document.createElement("button");
-    button.textContent = artist;
-    button.onclick = () => { query.value = artist; void submit("search", artist); };
-    row.append(button);
-    resultArtists.append(row);
-  }
-  for (const song of safeSongs(reply)) {
-    const row = document.createElement("li");
-    const title = document.createElement("span");
-    const artist = document.createElement("small");
-    title.textContent = song.title;
-    artist.textContent = song.artist || "";
-    title.append(artist);
-    const button = document.createElement("button");
-    button.textContent = "신청";
-    button.setAttribute("aria-label", `${song.title} 신청`);
-    button.onclick = () => void submit("request", song.id);
-    row.append(title, button);
-    resultSongs.append(row);
-  }
+function preview(song, row, button) {
+  const wasOpen = previewing === button;
+  closePreview();
+  if (wasOpen) return;
+  const frame = document.createElement("iframe");
+  // YouTube refuses to play without knowing the embedding site. Only the origin is sent, never the room.
+  frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+  frame.setAttribute("allow", "autoplay; encrypted-media");
+  frame.setAttribute("title", `${song.title} 미리듣기`);
+  frame.setAttribute("src", previewUrl(song.id));
+  row.append(frame);
+  button.textContent = "■";
+  previewing = button;
+  closePreview = () => {
+    frame.remove();
+    button.textContent = "▶";
+    previewing = undefined;
+    closePreview = () => {};
+  };
 }
 
-async function waitForReply(seq) {
+function songRow(song, notice) {
+  const row = document.createElement("li");
+  const title = document.createElement("span");
+  const artist = document.createElement("small");
+  title.textContent = song.title;
+  artist.textContent = song.artist || "";
+  title.append(artist);
+  const listen = document.createElement("button");
+  listen.type = "button";
+  listen.className = "preview";
+  listen.textContent = "▶";
+  listen.setAttribute("aria-label", `${song.title} 미리듣기`);
+  listen.onclick = () => preview(song, row, listen);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "add";
+  button.textContent = "신청";
+  button.setAttribute("aria-label", `${song.title} 신청`);
+  button.onclick = () => void submit("request", song.id, notice);
+  row.append(title, listen, button);
+  return row;
+}
+
+function showPlaylists() {
+  closePreview();
+  openedList = undefined;
+  playlistView.hidden = true;
+  playlistList.hidden = false;
+  libraryStatus.textContent = "";
+}
+
+async function openPlaylist(list) {
+  if (busy || !active) return;
+  closePreview();
+  openedList = list.id;
+  loadedTracks = 0;
+  find("playlist-title").textContent = list.title;
+  trackList.replaceChildren();
+  more.hidden = true;
+  playlistList.hidden = true;
+  playlistView.hidden = false;
+  await submit("tracks", `${list.id}:0`, libraryStatus);
+}
+
+function show(reply, request, notice) {
+  const kind = request?.kind;
+  if (kind === "remove" || kind === "move") {
+    queueStatus.textContent = reply.message || "";
+    return;
+  }
+  if (kind === "request") {
+    (notice || status).textContent = reply.message || "";
+    return;
+  }
+  if (kind === "playlists") {
+    showPlaylists();
+    libraryOpened = true;
+    libraryStatus.textContent = reply.message || "";
+    playlistList.replaceChildren(...safePlaylists(reply).map(list => {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = list.title;
+      const subtitle = document.createElement("small");
+      subtitle.textContent = list.subtitle || "";
+      button.append(subtitle);
+      button.onclick = () => void openPlaylist(list);
+      row.append(button);
+      return row;
+    }));
+    return;
+  }
+  if (kind === "tracks") {
+    const [id, offset] = String(request.value).split(":");
+    // A page for a playlist that was closed meanwhile is dropped.
+    if (id !== openedList || Number(offset) !== loadedTracks) return;
+    const songs = safeSongs(reply);
+    libraryStatus.textContent = songs.length ? "" : reply.message || "";
+    for (const song of songs) trackList.append(songRow(song, libraryStatus));
+    loadedTracks += songs.length;
+    more.hidden = !(reply.more === true && songs.length);
+    return;
+  }
+  if (kind !== "search") return;
+  status.textContent = reply.message || "응답을 받았습니다.";
+  closePreview();
+  resultSongs.replaceChildren(...safeSongs(reply).map(song => songRow(song, status)));
+}
+
+async function waitForReply(seq, notice) {
   const until = Date.now() + 30000;
   let pollInterval = 400;
   while (active && Date.now() < until) {
     const snapshot = await slotRequest();
     if (!snapshot.ok) throw new Error("참여 방과 연결이 끊겼습니다.");
     if (snapshot.value?.reply?.seq === seq) {
-      show(snapshot.value.reply, snapshot.value.request.kind);
+      show(snapshot.value.reply, snapshot.value.request, notice);
       return;
     }
     await sleep(pollInterval);
@@ -203,16 +416,17 @@ async function waitForReply(seq) {
   throw new Error("호스트 응답을 기다리는 중입니다. 잠시 후 다시 시도하세요.");
 }
 
-async function submit(kind, value) {
-  if (busy || !active || (kind === "search" && !value.trim())) return;
+async function submit(kind, value, notice = status) {
+  if (busy || !active || !value.trim()) return;
   busy = true;
   setControls();
-  status.textContent = "호스트 응답을 기다리는 중입니다.";
+  if (notice !== queueStatus) notice.textContent = "호스트 응답을 기다리는 중입니다.";
   try {
     const snapshot = await slotRequest();
     if (!snapshot.ok) throw new Error("참여 방과 연결이 끊겼습니다.");
     if (pending(snapshot.value)) {
       await waitForReply(snapshot.value.request.seq);
+      notice.textContent = "이전 요청을 마쳤습니다. 다시 눌러 주세요.";
       return;
     }
     const request = makeRequest(snapshot.value?.request, kind, value);
@@ -221,9 +435,9 @@ async function submit(kind, value) {
     if (!active) throw new Error("참여 방이 종료되었습니다.");
     const sent = await slotRequest("/request", "PUT", request);
     if (!sent.ok) throw new Error("요청을 보내지 못했습니다. 잠시 후 다시 시도하세요.");
-    await waitForReply(request.seq);
+    await waitForReply(request.seq, notice);
   } catch (error) {
-    status.textContent = error.message;
+    notice.textContent = error.message;
   } finally {
     busy = false;
     setControls();
@@ -231,7 +445,22 @@ async function submit(kind, value) {
 }
 
 find("search").onsubmit = event => { event.preventDefault(); void submit("search", query.value); };
-find("popular").onclick = () => void submit("popular", "KR");
+find("library").onsubmit = event => {
+  event.preventDefault();
+  void submit("playlists", libraryQuery.value.trim() || firstPlaylistQuery, libraryStatus);
+};
+find("playlist-back").onclick = showPlaylists;
+more.onclick = () => void submit("tracks", `${openedList}:${loadedTracks}`, libraryStatus);
+
+function selectTab(name) {
+  closePreview();
+  for (const tab of ["search", "library", "queue"]) {
+    find(`panel-${tab}`).hidden = tab !== name;
+    find(`tab-${tab}`).setAttribute("aria-pressed", String(tab === name));
+  }
+  if (name === "library" && !libraryOpened && !busy && active) void submit("playlists", firstPlaylistQuery, libraryStatus);
+}
+for (const tab of ["search", "library", "queue"]) find(`tab-${tab}`).onclick = () => selectTab(tab);
 retry.onclick = () => location.reload();
 window.addEventListener("hashchange", () => location.reload());
 connect().catch(error => {

@@ -96,6 +96,9 @@ await expect(200, "song request transmitted", `${slot}/request`, guest, "PUT", {
 await expect(200, "host publishes keyed queue", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song" }]);
 await expect(401, "queue entry rejects other fields", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", extra: true }]);
 await expect(401, "queue entry needs a valid key", `${room}/queue`, host, "PUT", [{ key: "bad", title: "Song" }]);
+await expect(200, "host publishes a quality badge", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "checking" }]);
+await expect(200, "host publishes the low tier", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "low" }]);
+await expect(401, "queue rejects an unknown quality", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "best" }]);
 const answered = seq => expect(200, "host answers queue edit", `${slot}/reply`, host, "PUT", { seq, message: "ok" });
 await answered(2);
 await setTimeout(3100);
@@ -114,7 +117,11 @@ await expect(200, "host replies with playlists", `${slot}/reply`, host, "PUT", {
 await setTimeout(3100);
 await expect(401, "bad playlist page rejected", `${slot}/request`, guest, "PUT", { ...search, seq: 6, kind: "tracks", value: "VLPL0123456789" });
 await expect(200, "playlist page accepted", `${slot}/request`, guest, "PUT", { ...search, seq: 6, kind: "tracks", value: "VLPL0123456789:12" });
-await expect(200, "host replies with a page", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", more: true, songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "" }] });
+await expect(401, "song rejects an unknown quality", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "", quality: "checking" }] });
+await expect(200, "host replies with a page", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", more: true, songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "", quality: "premium" }] });
+await setTimeout(3100);
+await expect(401, "add all needs a playlist ID", `${slot}/request`, guest, "PUT", { ...search, seq: 7, kind: "addall", value: "a/b" });
+await expect(200, "add all accepted", `${slot}/request`, guest, "PUT", { ...search, seq: 7, kind: "addall", value: "VLPL0123456789" });
 await expect(401, "non-owner cannot close room", room, other, "DELETE");
 await expect(200, "host closes room", "", host, "PATCH", { [room]: null, [pointer]: null });
 await expect(401, "closed room unreadable", `${room}/expires`, guest);

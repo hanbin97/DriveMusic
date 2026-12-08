@@ -7,6 +7,7 @@ const values = {
   playlists: /^[\s\S]+$/,
   tracks: /^[A-Za-z0-9_-]{2,64}:[0-9]{1,3}$/,
   request: videoId,
+  addall: playlistId,
   remove: queueKey,
   move: /^[0-9a-f]{8}:[0-9a-f]{8}$/,
 };
@@ -48,13 +49,20 @@ export function requestDelay(previous, now = Date.now()) {
   return Math.min(3100, Math.max(0, previous.at + 3100 - now));
 }
 
+// Anything else, including nothing from an older host app, gets no badge.
+export function qualityLabel(quality, expected = false) {
+  const label = quality === "premium" ? "Premium 고음질" : quality === "normal" ? "일반 음질" : quality === "low" ? "저음질" : "";
+  if (expected) return label ? `${label} 예상` : "";
+  return quality === "checking" ? "음질 확인 중" : label;
+}
+
 // Entries from a host app without queue editing are plain titles and get no key.
 export function safeQueue(value) {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 12).flatMap(entry => {
     if (typeof entry === "string") return [{ title: entry }];
     return entry && queueKey.test(entry.key) && typeof entry.title === "string"
-      ? [{ key: entry.key, title: entry.title }]
+      ? [{ key: entry.key, title: entry.title, ...(qualityLabel(entry.quality) && { quality: entry.quality }) }]
       : [];
   });
 }

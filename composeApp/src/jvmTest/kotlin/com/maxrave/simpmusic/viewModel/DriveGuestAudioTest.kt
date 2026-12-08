@@ -8,10 +8,21 @@ import kotlin.test.assertTrue
 
 class DriveGuestAudioTest {
     @Test
-    fun acceptsOnlyHighAudioAndPrefersOpus() {
+    fun prefersPremiumAudioAndFallsBackToOrdinaryAudio() {
         assertEquals(774, DriveGuestAudio.select(setOf(140, 141, 251, 774)))
         assertEquals(141, DriveGuestAudio.select(setOf(140, 141, 251)))
-        assertNull(DriveGuestAudio.select(setOf(18, 22, 140, 251)))
+        assertEquals(251, DriveGuestAudio.select(setOf(18, 22, 140, 251)))
+        assertEquals(140, DriveGuestAudio.select(setOf(139, 140, 250)))
+        assertNull(DriveGuestAudio.select(setOf(18, 22)))
+    }
+
+    @Test
+    fun hostQueueKeyNeedsOnlyASignIn() {
+        val video = "dQw4w9WgXcQ"
+        val key = DriveGuestAudio.hostKey(video)
+        assertTrue(DriveGuestAudio.isKey(key))
+        assertEquals(video, DriveGuestAudio.verifiedVideoId(key, "test-account"))
+        assertNull(DriveGuestAudio.verifiedVideoId(key, ""))
     }
 
     @Test

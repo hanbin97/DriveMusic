@@ -41,10 +41,10 @@ internal class DriveFirebase private constructor(
         request(roomUrl("/slots/$slot/reply"), "PUT", reply)
     }
 
-    /** [entries] are (key, title) pairs, the playing one first. */
-    suspend fun publishQueue(entries: List<Pair<String, String>>) {
+    /** [entries] are (key, title, quality badge) triples, the playing one first. */
+    suspend fun publishQueue(entries: List<Triple<String, String, String?>>) {
         if (entries.isEmpty()) request(roomUrl("/queue"), "DELETE")
-        else request(roomUrl("/queue"), "PUT", JSONArray(entries.map { (key, title) -> JSONObject().put("key", key).put("title", title) }))
+        else request(roomUrl("/queue"), "PUT", JSONArray(entries.map { (key, title, quality) -> JSONObject().put("key", key).put("title", title).put("quality", quality) }))
     }
 
     suspend fun close() {

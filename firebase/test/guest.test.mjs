@@ -6,6 +6,7 @@ class Element {
   children = [];
   textContent = "";
   value = "";
+  classList = { add() {}, remove() {} };
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   attributes = {};
@@ -149,6 +150,14 @@ test("QR invite joins anonymously, searches, submits and shows the host queue", 
     assert.equal(slot.request.value, "VLPL0123456789:1");
     assert.equal(element("tracks").children.length, 2);
     assert.equal(element("more").hidden, true);
+    // Adding the whole playlist shows its result on the button.
+    slot.request.at = 0;
+    assert.equal(element("add-all").hidden, false);
+    element("add-all").onclick();
+    await setImmediate();
+    assert.equal(slot.request.kind, "addall");
+    assert.equal(slot.request.value, "VLPL0123456789");
+    assert.equal(element("add-all").textContent, "신청곡을 대기열에 추가했습니다.");
     room = "b".repeat(32);
     slot = null;
     globalThis.location.hash = "#" + room;

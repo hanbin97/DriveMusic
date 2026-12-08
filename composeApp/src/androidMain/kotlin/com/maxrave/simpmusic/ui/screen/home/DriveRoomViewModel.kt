@@ -8,7 +8,10 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.PlaylistRepository
 import com.maxrave.domain.repository.SearchRepository
+import com.maxrave.domain.repository.StreamRepository
+import com.maxrave.domain.utils.MusicVideoType
 import com.maxrave.domain.utils.Resource
+import com.maxrave.simpmusic.viewModel.DriveRequest
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -24,6 +27,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+// Marks an enqueue request for a whole playlist; ':' never appears in a video id.
+private const val ALL = "all:"
 
 internal class DriveRoomViewModel : ViewModel() {
     private val roomPollIntervalMs = 1_000L
@@ -46,6 +52,8 @@ internal class DriveRoomViewModel : ViewModel() {
     private var popular: JSONObject? = null
     // The playlist a guest is paging through, so each page does not load it again.
     private var openPlaylist: Pair<String, List<Track>>? = null
+    // Checked audio quality of waiting songs: "premium", "normal" or "unknown".
+    private val qualities = mutableMapOf<String, String>()
     private data class SongInfo(val title: String, val artist: String, val duration: String?)
     private val songInfo = linkedMapOf<String, SongInfo>()
     private var stopGuestTracks: (() -> Unit)? = null
@@ -59,6 +67,7 @@ internal class DriveRoomViewModel : ViewModel() {
         search: SearchRepository,
         home: HomeRepository,
         playlists: PlaylistRepository,
+        streams: StreamRepository,
         dataStore: DataStoreManager,
         player: SharedViewModel,
         credentials: DriveRoomCredentials,
@@ -91,11 +100,17 @@ internal class DriveRoomViewModel : ViewModel() {
                 room = client
                 popular = null
                 openPlaylist = null
+                qualities.clear()
                 songInfo.clear()
                 _state.value = RoomState(link = client.link, expires = client.expires)
                 polling = launch {
-                    poll(client, search, home, playlists, dataStore, player) { token ->
-                        withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
+                    val checking = launch { checkQualities(client.audioSessionId, streams, dataStore, player) }
+                    try {
+                        poll(client, search, home, playlists, dataStore, player) { token ->
+                            withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
+                        }
+                    } finally {
+                        checking.cancel()
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -146,7 +161,7 @@ internal class DriveRoomViewModel : ViewModel() {
         var savedRefreshToken = client.refreshToken
         val attempted = mutableMapOf<String, JSONObject>()
         var pause = roomPollIntervalMs
-        var publishedQueue = emptyList<Pair<String, String>>()
+        var publishedQueue = emptyList<Triple<String, String, String?>>()
         var endReason = "참여 방이 만료되었습니다."
         while (System.currentTimeMillis() < client.expires) {
             try {
@@ -174,8 +189,12 @@ internal class DriveRoomViewModel : ViewModel() {
                 }
                 val slots = client.read().opt("slots")
                 suspend fun publishQueue() {
-                    val queue = player.driveQueue.value.take(12).map {
-                        it.key to (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160)
+                    val queue = player.driveQueue.value.take(12).mapIndexed { index, it ->
+                        Triple(
+                            it.key,
+                            (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160),
+                            queueQuality(it, playing = index == 0, client.audioSessionId, player),
+                        )
                     }
                     if (queue != publishedQueue) {
                         client.publishQueue(queue)
@@ -227,14 +246,15 @@ internal class DriveRoomViewModel : ViewModel() {
                                 },
                             )
                         }) { id ->
-                            val key = DriveGuestAudio.key(client.audioSessionId, id)
-                            if (DriveGuestAudio.verifiedVideoId(key, dataStore.cookie.first()) != id) {
+                            if (!DriveGuestAudio.isConfirmed(client.audioSessionId, dataStore.cookie.first())) {
                                 response("호스트의 로그인 또는 Premium 확인이 만료되었습니다.")
+                            } else if (id.startsWith(ALL)) {
+                                enqueueAll(id.removePrefix(ALL), client.audioSessionId, playlists, player)
                             } else if (songInfo[id].let {
                                     player.enqueueDriveGuestRequest(client.audioSessionId, id, it?.title, it?.artist, it?.duration)
                                 }
                             ) {
-                                response("신청곡을 대기열에 추가했습니다. 고음질 스트림이 없으면 건너뜁니다.")
+                                response("신청곡을 대기열에 추가했습니다.")
                             } else {
                                 response("호스트가 현재 신청곡을 받을 수 없습니다.")
                             }
@@ -268,6 +288,58 @@ internal class DriveRoomViewModel : ViewModel() {
         }
     }
 
+    /** The badge guests see: the playing song's actual format, or what the check found for a waiting one. */
+    private fun queueQuality(request: DriveRequest, playing: Boolean, room: String, player: SharedViewModel): String? {
+        if (playing) {
+            val keys = if (request.room == null) {
+                // The host's own entry plays under either, depending on whether it is downloaded.
+                setOf(request.videoId, DriveGuestAudio.hostKey(request.videoId))
+            } else {
+                setOf(DriveGuestAudio.key(room, request.videoId))
+            }
+            val itag = player.format.replayCache.lastOrNull()?.takeIf { it.videoId in keys }?.itag
+            if (itag != null) return badge(itag)
+        }
+        return when (val checked = qualities[checkKey(request)]) {
+            null -> "checking"
+            "unknown" -> null
+            else -> checked
+        }
+    }
+
+    private fun checkKey(request: DriveRequest) = "${request.room == null}:${request.videoId}"
+
+    private fun badge(itag: Int) = when (driveAudioQuality(itag, null)) {
+        DriveAudioQuality.Premium -> "premium"
+        DriveAudioQuality.Low -> "low"
+        else -> "normal"
+    }
+
+    /** Looks up waiting songs one at a time, so the checks never crowd out playback. */
+    private suspend fun checkQualities(room: String, streams: StreamRepository, dataStore: DataStoreManager, player: SharedViewModel) {
+        while (true) {
+            val next = player.driveQueue.value.take(12).drop(1).firstOrNull { checkKey(it) !in qualities }
+            if (next != null) {
+                qualities[checkKey(next)] = try {
+                    withTimeoutOrNull(45_000) { checkQuality(next, room, streams, dataStore) } ?: "unknown"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    "unknown"
+                }
+            }
+            delay(1_000)
+        }
+    }
+
+    private suspend fun checkQuality(request: DriveRequest, room: String, streams: StreamRepository, dataStore: DataStoreManager): String {
+        // The same lookup the queue plays through. A download of the host's keeps its own format instead,
+        // but telling the two apart is not worth it for a badge that corrects itself once the song plays.
+        val key = DriveGuestAudio.key(room, request.videoId)
+        streams.getStream(dataStore, key, isDownloading = false, isVideo = false).firstOrNull() ?: return "unknown"
+        return streams.getNewFormat(key).firstOrNull()?.itag?.let(::badge) ?: "unknown"
+    }
+
     private suspend fun answer(
         request: JSONObject,
         search: SearchRepository,
@@ -288,7 +360,9 @@ internal class DriveRoomViewModel : ViewModel() {
                     val songs = result.data.orEmpty()
                     val results = JSONArray()
                     songs.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
-                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
+                        // The song search lists catalogue tracks, so only a stated video type counts against one.
+                        val expected = if (MusicVideoType.isVideoSong(it.videoType)) "normal" else "premium"
+                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration, expected))
                     }
                     response(if (results.length() == 0) "검색 결과가 없습니다." else "검색 결과").put("songs", results)
                 }
@@ -296,6 +370,7 @@ internal class DriveRoomViewModel : ViewModel() {
                 "tracks" -> playlistPage(request.getString("value"), playlists)
                 "popular" -> JSONObject((popular ?: charts(home, playlists).also { popular = it }).toString())
                 "request" -> enqueue(request.getString("value"))
+                "addall" -> enqueue(ALL + request.getString("value"))
                 "remove", "move" -> edit(request.getString("kind"), request.getString("value"))
                 else -> response("지원하지 않는 요청입니다.")
             }
@@ -323,19 +398,47 @@ internal class DriveRoomViewModel : ViewModel() {
         val id = value.substringBefore(':')
         val offset = value.substringAfter(':', "0").toIntOrNull() ?: 0
         if (!id.matches(playlistId) || offset < 0) return response("지원하지 않는 요청입니다.")
-        val tracks = openPlaylist?.takeIf { it.first == id }?.second ?: run {
-            val result = playlists.getPlaylistData(id, "").firstOrNull { it is Resource.Success || it is Resource.Error }
-            if (result !is Resource.Success) return response("수록곡을 불러오지 못했습니다. 다시 시도하세요.")
-            // Not filtered on isAvailable: the playlist parser sets it to false for every track.
-            result.data?.first?.tracks.orEmpty().filter { it.videoId.matches(videoId) }.also { openPlaylist = id to it }
-        }
+        val tracks = playlistTracks(id, playlists) ?: return response("수록곡을 불러오지 못했습니다. 다시 시도하세요.")
         val page = JSONArray()
         tracks.drop(offset).take(12).forEach {
-            page.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
+            val expected = when {
+                MusicVideoType.isAudio(it.videoType) -> "premium"
+                MusicVideoType.isVideoSong(it.videoType) -> "normal"
+                else -> null
+            }
+            page.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration, expected))
         }
         return response(if (page.length() == 0) "표시할 수 있는 곡이 없습니다." else "수록곡")
             .put("songs", page)
             .put("more", offset + 12 < tracks.size)
+    }
+
+    private suspend fun playlistTracks(id: String, playlists: PlaylistRepository): List<Track>? {
+        openPlaylist?.takeIf { it.first == id }?.let { return it.second }
+        val result = playlists.getPlaylistData(id, "").firstOrNull { it is Resource.Success || it is Resource.Error }
+        if (result !is Resource.Success) return null
+        // Not filtered on isAvailable: the playlist parser sets it to false for every track.
+        return result.data?.first?.tracks.orEmpty().filter { it.videoId.matches(videoId) }.also { openPlaylist = id to it }
+    }
+
+    /** Adds a playlist's songs in order until the host's queue is full. */
+    private suspend fun enqueueAll(id: String, room: String, playlists: PlaylistRepository, player: SharedViewModel): JSONObject {
+        if (!id.matches(playlistId)) return response("지원하지 않는 요청입니다.")
+        val tracks = playlistTracks(id, playlists) ?: return response("수록곡을 불러오지 못했습니다. 다시 시도하세요.")
+        if (tracks.isEmpty()) return response("추가할 수 있는 곡이 없습니다.")
+        var added = 0
+        for (track in tracks) {
+            val artist = track.artists.orEmpty().joinToString(", ") { it.name }
+            if (!player.enqueueDriveGuestRequest(room, track.videoId, track.title.take(160), artist.take(120), track.duration)) break
+            added++
+        }
+        return response(
+            when (added) {
+                0 -> "대기열이 가득 찼거나 호스트가 신청을 받을 수 없습니다."
+                tracks.size -> "${added}곡을 대기열에 추가했습니다."
+                else -> "대기열에 자리가 있는 ${added}곡만 추가했습니다."
+            },
+        )
     }
 
     private suspend fun charts(home: HomeRepository, playlists: PlaylistRepository): JSONObject {
@@ -355,14 +458,16 @@ internal class DriveRoomViewModel : ViewModel() {
 
     private fun response(message: String) = JSONObject().put("message", message)
 
-    private fun song(id: String, title: String, artist: String, duration: String?): JSONObject {
+    /** [expected] is the quality guessed from the kind of upload, before anything is looked up. */
+    private fun song(id: String, title: String, artist: String, duration: String?, expected: String? = null): JSONObject {
         val shortTitle = title.take(160)
         if (shortTitle.isNotBlank()) {
-            // Kept for the host's own queue; guests only ever receive id, title and artist.
+            // Kept for the host's own queue, which guests do not receive.
             songInfo[id] = SongInfo(shortTitle, artist.take(120), duration)
             if (songInfo.size > 200) songInfo.remove(songInfo.keys.first())
         }
-        return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120))
+        // JSONObject leaves out a null value.
+        return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120)).put("quality", expected)
     }
 
     override fun onCleared() {

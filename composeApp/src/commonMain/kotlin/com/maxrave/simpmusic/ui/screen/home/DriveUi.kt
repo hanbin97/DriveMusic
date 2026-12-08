@@ -1,9 +1,12 @@
 package com.maxrave.simpmusic.ui.screen.home
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +40,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -56,6 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
 import com.maxrave.simpmusic.ui.icon.Home
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
@@ -151,7 +161,7 @@ private fun DriveArtwork(model: Any?, modifier: Modifier, onLoaded: ((coil3.Imag
 private fun DriveQualityBadge(quality: DriveAudioQuality) {
     val color = when (quality) {
         DriveAudioQuality.Premium -> DriveGold
-        DriveAudioQuality.High -> Color.White
+        DriveAudioQuality.Normal -> Color.White
         DriveAudioQuality.Low -> DriveMuted
     }
     Row(
@@ -390,6 +400,35 @@ internal fun DriveQrContent(ui: DriveQrUi, create: () -> Unit, copyLink: () -> U
     }
 }
 
+/** Shrinks and darkens while pressed, then turns gold with the result until it can be used again. */
+@Composable
+private fun DriveAddAllButton(result: String?, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.95f else 1f)
+    Button(
+        onClick = onClick,
+        enabled = result == null,
+        interactionSource = interaction,
+        modifier = Modifier.fillMaxWidth().height(50.dp).graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (pressed) lerp(Color.White, DriveBase, 0.28f) else Color.White,
+            contentColor = DriveBase,
+            disabledContainerColor = DriveGold,
+            disabledContentColor = DriveBase,
+        ),
+    ) {
+        if (result == null) {
+            Icon(SimpIcons.PlaylistAdd, null)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(result ?: "대기열에 모두 추가", fontWeight = FontWeight.Bold)
+    }
+}
+
 @Composable
 internal fun DriveLibraryContent(
     ui: DriveLibraryUi,
@@ -398,8 +437,16 @@ internal fun DriveLibraryContent(
     open: (DrivePlaylist) -> Unit,
     back: () -> Unit,
     add: (Int) -> Unit,
-    addAll: () -> Unit,
+    addAll: () -> String,
 ) {
+    // What the last "add all" did, shown on the button itself: the list's own message sits below every song.
+    var added by remember(ui.selected?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(added) {
+        if (added != null) {
+            delay(2_000)
+            added = null
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, top = 16.dp, end = 18.dp, bottom = DriveNavSpace),
@@ -454,18 +501,14 @@ internal fun DriveLibraryContent(
                         }
                     }
                     if (ui.tracks.isNotEmpty()) {
-                        Button(
-                            onClick = addAll,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = DriveBase),
-                        ) { Text("대기열에 모두 담기") }
-                        Text("곡을 누르면 대기열에 담겨요.", style = MaterialTheme.typography.bodySmall, color = DriveMuted)
+                        DriveAddAllButton(added) { added = addAll() }
+                        Text("곡을 누르면 대기열에 추가돼요.", style = MaterialTheme.typography.bodySmall, color = DriveMuted)
                     }
                 }
             }
             itemsIndexed(ui.tracks) { index, song ->
                 DriveSongRow(song, Modifier.clickable { add(index) }, number = index + 1) {
-                    Icon(SimpIcons.PlaylistAdd, "대기열에 담기", tint = DriveMuted)
+                    Icon(SimpIcons.PlaylistAdd, "대기열에 추가", tint = DriveMuted)
                 }
             }
         }

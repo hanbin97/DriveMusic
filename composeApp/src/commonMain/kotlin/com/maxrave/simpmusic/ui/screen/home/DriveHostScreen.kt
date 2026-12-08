@@ -137,11 +137,13 @@ private fun DriveLibraryTab(player: SharedViewModel) {
     LaunchedEffect(Unit) { library.searchFirstTime(search) }
     PlatformBackHandler(enabled = ui.selected != null) { library.back() }
 
-    fun add(from: Int, count: Int) {
+    fun add(from: Int, count: Int): String {
         val free = (MAX_QUEUE - player.driveQueue.value.size).coerceAtLeast(0)
         val picked = library.tracks.drop(from).take(minOf(count, free))
         picked.forEach { player.playDriveRequest(it.videoId, it) }
-        library.notice(if (picked.isEmpty()) "대기열이 가득 찼습니다." else "${picked.size}곡을 대기열에 담았어요.")
+        val result = if (picked.isEmpty()) "대기열이 가득 찼습니다." else "${picked.size}곡을 대기열에 추가했어요."
+        library.notice(result)
+        return result
     }
 
     DriveLibraryContent(

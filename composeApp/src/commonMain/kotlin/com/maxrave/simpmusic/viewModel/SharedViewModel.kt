@@ -40,6 +40,7 @@ import com.maxrave.domain.extension.isSong
 import com.maxrave.domain.extension.isVideo
 import com.maxrave.domain.extension.toGenericMediaItem
 import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.domain.utils.LIVE_RESULT_TYPE
 import com.maxrave.domain.data.model.lyrics.RomanizationLanguage
 import com.maxrave.domain.manager.DataStoreManager.Values.FALSE
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
@@ -1079,6 +1080,15 @@ class SharedViewModel(
         }
     }
 
+    /**
+     * Whether a song the host queued skips the app's quality setting and cache for the best stream.
+     * Downloads keep playing from the device, and live or signed-out playback uses the usual path.
+     */
+    private suspend fun playsAtBestQuality(track: Track): Boolean =
+        track.resultType != LIVE_RESULT_TYPE &&
+            dataStoreManager.cookie.first().isNotBlank() &&
+            songRepository.getSongById(track.videoId).firstOrNull()?.downloadState != DownloadState.STATE_DOWNLOADED
+
     private suspend fun playQueuedTrack(track: Track, room: String?) {
         val player = mediaPlayerHandler.player
         val listener = DrivePlaybackEvents(track.videoId) { player.currentMediaItem?.mediaId }
@@ -1091,7 +1101,11 @@ class SharedViewModel(
             )
             val item = track.toGenericMediaItem()
             mediaPlayerHandler.addMediaItem(
-                if (room == null) item else item.copy(customCacheKey = DriveGuestAudio.key(room, track.videoId)),
+                when {
+                    room != null -> item.copy(customCacheKey = DriveGuestAudio.key(room, track.videoId))
+                    playsAtBestQuality(track) -> item.copy(customCacheKey = DriveGuestAudio.hostKey(track.videoId))
+                    else -> item
+                },
                 playWhenReady = true,
             )
             val firstEvent = kotlinx.coroutines.withTimeoutOrNull(45_000L) {
@@ -1107,7 +1121,7 @@ class SharedViewModel(
             if (result == DrivePlaybackEvents.State.Failed || result == null) {
                 mediaPlayerHandler.clearMediaItems()
                 _driveError.value = if (room == null) "「${track.title}」 재생에 실패했습니다."
-                else "「${track.title}」의 고음질 스트림을 재생할 수 없어 건너뛰었습니다."
+                else "「${track.title}」의 음원을 재생할 수 없어 건너뛰었습니다."
             }
         } finally {
             player.removeListener(listener)

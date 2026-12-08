@@ -1,4 +1,4 @@
-import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs } from "./room.mjs?v=3";
+import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, qualityLabel, requestDelay, safePlaylists, safeQueue, safeSongs } from "./room.mjs?v=5";
 
 const find = id => document.getElementById(id);
 const connection = find("connection");
@@ -11,11 +11,12 @@ const playlistList = find("playlists");
 const playlistView = find("playlist");
 const trackList = find("tracks");
 const more = find("more");
+const addAll = find("add-all");
 const retry = find("retry");
 const queueList = find("queue");
 const queueStatus = find("queue-status");
 const queueHelp = find("queue-help");
-const controls = [query, find("search-button"), libraryQuery, find("library-button"), more];
+const controls = [query, find("search-button"), libraryQuery, find("library-button"), more, addAll];
 const firstPlaylistQuery = "드라이브";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let database;
@@ -39,6 +40,16 @@ function setControls() {
     // Listening to a preview does not talk to the host, so it never has to wait.
     element.disabled = element.className !== "preview" && (!active || busy);
   }
+}
+
+// A dashed badge is a guess from the kind of upload; a filled one was looked up by the host.
+function addBadge(parent, quality, expected = false) {
+  const label = qualityLabel(quality, expected);
+  if (!label) return;
+  const badge = document.createElement("i");
+  badge.className = `badge ${quality}${expected ? " expected" : ""}`;
+  badge.textContent = label;
+  parent.append(badge);
 }
 
 async function json(url, method = "GET", body) {
@@ -133,8 +144,8 @@ async function connect() {
     catch (error) { status.textContent = error.message; }
     finally { busy = false; }
   } else if (snapshot.value?.reply) {
-    // Playlist pages belong to a screen that a reload has closed.
-    if (snapshot.value.request?.kind !== "tracks") show(snapshot.value.reply, snapshot.value.request);
+    // Playlist pages and additions belong to a screen that a reload has closed.
+    if (!["tracks", "addall"].includes(snapshot.value.request?.kind)) show(snapshot.value.reply, snapshot.value.request);
   }
   setControls();
 }
@@ -180,10 +191,13 @@ function renderQueue(entries) {
     }
     row.setAttribute("data-key", entry.key);
     // The first entry is the one playing now: it stays where it is.
+    if (index === 0 || entry.quality) {
+      const info = document.createElement("small");
+      info.textContent = index === 0 ? "재생 중" : "";
+      addBadge(info, entry.quality);
+      title.append(info);
+    }
     if (index === 0) {
-      const now = document.createElement("small");
-      now.textContent = "재생 중";
-      title.append(now);
       row.append(title);
       return row;
     }
@@ -317,6 +331,7 @@ function songRow(song, notice) {
   const artist = document.createElement("small");
   title.textContent = song.title;
   artist.textContent = song.artist || "";
+  addBadge(artist, song.quality, true);
   title.append(artist);
   const listen = document.createElement("button");
   listen.type = "button";
@@ -332,6 +347,28 @@ function songRow(song, notice) {
   button.onclick = () => void submit("request", song.id, notice);
   row.append(title, listen, button);
   return row;
+}
+
+function resetAddAll() {
+  addAll.textContent = "대기열에 모두 추가";
+  addAll.classList.remove("done");
+}
+
+// The button itself shows that it was pressed: sending, then the result for a moment.
+async function addWholePlaylist() {
+  if (busy || !active || !openedList) return;
+  const list = openedList;
+  addAll.textContent = "추가하는 중…";
+  const reply = await submit("addall", list, libraryStatus);
+  if (list !== openedList) return;
+  if (!reply) {
+    resetAddAll();
+    return;
+  }
+  addAll.textContent = reply.message;
+  addAll.classList.add("done");
+  await sleep(2500);
+  if (list === openedList) resetAddAll();
 }
 
 function showPlaylists() {
@@ -350,6 +387,8 @@ async function openPlaylist(list) {
   find("playlist-title").textContent = list.title;
   trackList.replaceChildren();
   more.hidden = true;
+  addAll.hidden = true;
+  resetAddAll();
   playlistList.hidden = true;
   playlistView.hidden = false;
   await submit("tracks", `${list.id}:0`, libraryStatus);
@@ -361,7 +400,7 @@ function show(reply, request, notice) {
     queueStatus.textContent = reply.message || "";
     return;
   }
-  if (kind === "request") {
+  if (kind === "request" || kind === "addall") {
     (notice || status).textContent = reply.message || "";
     return;
   }
@@ -391,6 +430,7 @@ function show(reply, request, notice) {
     libraryStatus.textContent = songs.length ? "" : reply.message || "";
     for (const song of songs) trackList.append(songRow(song, libraryStatus));
     loadedTracks += songs.length;
+    addAll.hidden = !loadedTracks;
     more.hidden = !(reply.more === true && songs.length);
     return;
   }
@@ -408,7 +448,7 @@ async function waitForReply(seq, notice) {
     if (!snapshot.ok) throw new Error("참여 방과 연결이 끊겼습니다.");
     if (snapshot.value?.reply?.seq === seq) {
       show(snapshot.value.reply, snapshot.value.request, notice);
-      return;
+      return snapshot.value.reply;
     }
     await sleep(pollInterval);
     pollInterval = Math.min(pollInterval * 2, 2000);
@@ -435,7 +475,7 @@ async function submit(kind, value, notice = status) {
     if (!active) throw new Error("참여 방이 종료되었습니다.");
     const sent = await slotRequest("/request", "PUT", request);
     if (!sent.ok) throw new Error("요청을 보내지 못했습니다. 잠시 후 다시 시도하세요.");
-    await waitForReply(request.seq, notice);
+    return await waitForReply(request.seq, notice);
   } catch (error) {
     notice.textContent = error.message;
   } finally {
@@ -450,6 +490,7 @@ find("library").onsubmit = event => {
   void submit("playlists", libraryQuery.value.trim() || firstPlaylistQuery, libraryStatus);
 };
 find("playlist-back").onclick = showPlaylists;
+addAll.onclick = () => void addWholePlaylist();
 more.onclick = () => void submit("tracks", `${openedList}:${loadedTracks}`, libraryStatus);
 
 function selectTab(name) {

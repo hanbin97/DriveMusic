@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs, qualityLabel } from "../public/room.mjs";
+import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs } from "../public/room.mjs";
 
 test("invite and database inputs are restricted to their expected origins", () => {
   assert.equal(inviteId("#" + "a".repeat(32)), "a".repeat(32));
@@ -46,17 +46,11 @@ test("queue edits, queue entries and preview links are validated", () => {
   assert.throws(() => previewUrl("../watch?v=x"));
 });
 
-test("quality badges accept only known values", () => {
-  assert.equal(qualityLabel("premium"), "Premium 고음질");
-  assert.equal(qualityLabel("normal", true), "일반 음질 예상");
-  assert.equal(qualityLabel("low"), "저음질");
+test("add all requests and the queue length are limited", () => {
   assert.equal(makeRequest(null, "addall", "VLPL0123456789").kind, "addall");
   assert.throws(() => makeRequest(null, "addall", "../x"));
-  assert.equal(qualityLabel("checking"), "음질 확인 중");
-  assert.equal(qualityLabel("checking", true), "");
-  assert.equal(qualityLabel("toString"), qualityLabel(undefined));
-  assert.deepEqual(safeQueue([{ key: "0123abcd", title: "A", quality: "premium" }, { key: "89abcdef", title: "B", quality: "<b>" }]),
-    [{ key: "0123abcd", title: "A", quality: "premium" }, { key: "89abcdef", title: "B" }]);
+  const long = Array.from({ length: 120 }, (_, i) => ({ key: i.toString(16).padStart(8, "0"), title: "A" }));
+  assert.equal(safeQueue(long).length, 100);
 });
 
 test("playlist requests and results are validated", () => {

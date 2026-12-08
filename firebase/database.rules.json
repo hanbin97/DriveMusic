@@ -23,12 +23,16 @@
           ".read": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && data.parent().child('expires').val() > now",
           ".validate": "newData.hasChildren()",
           "$index": {
-            ".validate": "$index.matches(/^([0-9]|1[01])$/) && (newData.isString() ? newData.val().length <= 160 : newData.hasChildren(['key', 'title']))",
+            ".validate": "$index.matches(/^([0-9]|[1-9][0-9])$/) && (newData.isString() ? newData.val().length <= 160 : newData.hasChildren(['key', 'title']))",
             "key": { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{8}$/)" },
             "title": { ".validate": "newData.isString() && newData.val().length <= 160" },
-            "quality": { ".validate": "newData.val() === 'premium' || newData.val() === 'normal' || newData.val() === 'low' || newData.val() === 'checking'" },
             "$other": { ".validate": false }
           }
+        },
+        "stamp": {
+          ".read": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && data.parent().child('expires').val() > now",
+          "q": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
         },
         "slots": {
           "$slot": {
@@ -60,7 +64,6 @@
                   "id": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{11}$/)" },
                   "title": { ".validate": "newData.isString() && newData.val().length <= 160" },
                   "artist": { ".validate": "newData.isString() && newData.val().length <= 120" },
-                  "quality": { ".validate": "newData.val() === 'premium' || newData.val() === 'normal'" },
                   "$other": { ".validate": false }
                 }
               },

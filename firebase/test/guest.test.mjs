@@ -72,6 +72,7 @@ test("QR invite joins anonymously, searches, submits and shows the host queue", 
     assert.ok(url.pathname.startsWith(`/rooms/${room}/`));
     const path = url.pathname.split("/").slice(3).join("/");
     if (path === "expires.json") return respond(Date.now() + 60_000);
+    if (path === "stamp.json") return respond({ q: 1 });
     if (path === "queue.json") {
       return respond([{ key: "00000001", title: "호스트 곡" }, { key: "00000002", title: "대기 곡" }]);
     }

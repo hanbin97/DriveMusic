@@ -34,11 +34,10 @@ import com.maxrave.simpmusic.expect.ui.toReadableBitmap
 import com.maxrave.simpmusic.extension.KeepScreenOn
 import com.maxrave.simpmusic.extension.rememberPaletteColor
 import com.maxrave.simpmusic.viewModel.DriveRequest
+import com.maxrave.simpmusic.viewModel.MAX_DRIVE_QUEUE
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.UIEvent
 import org.koin.compose.koinInject
-
-private const val MAX_QUEUE = 30
 
 @Composable
 internal fun DriveHostScreen(
@@ -75,7 +74,9 @@ internal fun DriveHostScreen(
                         val playingId = mediaItem?.mediaId
                         val formatKey = mediaItem?.customCacheKey?.takeIf(DriveGuestAudio::isKey) ?: playingId
                         val currentFormat = format?.takeIf { it.videoId == formatKey }
-                        val pending = if (playingId != null && queue.firstOrNull()?.videoId == playingId) queue.drop(1) else queue
+                        val first = queue.firstOrNull()
+                        val firstIsPlaying = playingId != null && first?.videoId == playingId
+                        val pending = if (firstIsPlaying) queue.drop(1) else queue
                         DriveHomeContent(
                             ui = DriveHomeUi(
                                 roomLabel = room.label,
@@ -93,6 +94,7 @@ internal fun DriveHostScreen(
                                 hasMedia = mediaItem != null,
                                 canSkip = queue.isNotEmpty() || playback.isNextAvailable,
                                 pending = pending.map { it.toDriveSong() },
+                                playingKey = first?.key?.takeIf { firstIsPlaying },
                                 canClear = queue.isNotEmpty(),
                                 error = error ?: room.problem,
                             ),
@@ -104,6 +106,8 @@ internal fun DriveHostScreen(
                                 playPause = { viewModel.onUIEvent(UIEvent.PlayPause) },
                                 next = { if (queue.isEmpty()) viewModel.onUIEvent(UIEvent.Next) else viewModel.skipDriveRequest() },
                                 clear = { confirmClear = true },
+                                remove = { viewModel.removeDriveRequest(it) },
+                                move = { key, afterKey -> viewModel.moveDriveRequest(key, afterKey) },
                             ),
                             // A small software copy: palette generation cannot read a hardware bitmap.
                             onArtworkLoaded = { artwork = it.toImageBitmap().toReadableBitmap(64, 64) },
@@ -138,7 +142,7 @@ private fun DriveLibraryTab(player: SharedViewModel) {
     PlatformBackHandler(enabled = ui.selected != null) { library.back() }
 
     fun add(from: Int, count: Int): String {
-        val free = (MAX_QUEUE - player.driveQueue.value.size).coerceAtLeast(0)
+        val free = (MAX_DRIVE_QUEUE - player.driveQueue.value.size).coerceAtLeast(0)
         val picked = library.tracks.drop(from).take(minOf(count, free))
         picked.forEach { player.playDriveRequest(it.videoId, it) }
         val result = if (picked.isEmpty()) "대기열이 가득 찼습니다." else "${picked.size}곡을 대기열에 추가했어요."
@@ -153,11 +157,12 @@ private fun DriveLibraryTab(player: SharedViewModel) {
         open = { library.open(it, playlists) },
         back = { library.back() },
         add = { add(it, 1) },
-        addAll = { add(0, MAX_QUEUE) },
+        addAll = { add(0, MAX_DRIVE_QUEUE) },
     )
 }
 
 private fun DriveRequest.toDriveSong() = DriveSong(
+    key = key,
     title = track?.title ?: displayTitle ?: "곡 정보 확인 중",
     artist = track?.artists?.joinToString(", ") { it.name } ?: displayArtist,
     duration = track?.duration ?: displayDuration,

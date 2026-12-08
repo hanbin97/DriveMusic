@@ -1011,7 +1011,7 @@ class SharedViewModel(
     private var driveJob: Job? = null
 
     fun playDriveRequest(videoId: String, track: Track? = null) {
-        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}")) || _driveQueue.value.size >= MAX_DRIVE_QUEUE) return
         _driveQueue.value = _driveQueue.value + DriveRequest(videoId, track?.takeIf { it.videoId == videoId })
         startDriveQueue()
     }
@@ -1023,7 +1023,7 @@ class SharedViewModel(
         displayArtist: String? = null,
         displayDuration: String? = null,
     ): Boolean {
-        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}")) || castState.value.isRemote || _driveQueue.value.size >= 30) return false
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}")) || castState.value.isRemote || _driveQueue.value.size >= MAX_DRIVE_QUEUE) return false
         _driveQueue.value += DriveRequest(videoId, null, room, displayTitle, displayArtist, displayDuration)
         startDriveQueue()
         return true

@@ -56,7 +56,6 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.PlaylistRepository
 import com.maxrave.domain.repository.SearchRepository
-import com.maxrave.domain.repository.StreamRepository
 import com.maxrave.simpmusic.ui.icon.MusicNote
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.viewModel.SharedViewModel
@@ -83,14 +82,13 @@ internal actual fun DriveHostEntry(
     val search = koinInject<SearchRepository>()
     val home = koinInject<HomeRepository>()
     val playlists = koinInject<PlaylistRepository>()
-    val streams = koinInject<StreamRepository>()
     val player = koinInject<SharedViewModel>()
     var configured by remember { mutableStateOf(preferences.getBoolean("configured", false)) }
     LaunchedEffect(configured, cookie) {
         if (configured && !cookie.isNullOrBlank()) {
             val host = preferences.getString("host", "").orEmpty()
             val email = preferences.getString("email", "").orEmpty()
-            room.open(host, email, null, search, home, playlists, streams, dataStore, player, credentials, automatic = true)
+            room.open(host, email, null, search, home, playlists, dataStore, player, credentials, automatic = true)
         }
     }
 
@@ -231,7 +229,6 @@ private fun RoomConnectionForm(room: DriveRoomViewModel, state: DriveRoomViewMod
     val search = koinInject<SearchRepository>()
     val home = koinInject<HomeRepository>()
     val playlists = koinInject<PlaylistRepository>()
-    val streams = koinInject<StreamRepository>()
     val player = koinInject<SharedViewModel>()
     val uriHandler = LocalUriHandler.current
     val focus = LocalFocusManager.current
@@ -269,7 +266,7 @@ private fun RoomConnectionForm(room: DriveRoomViewModel, state: DriveRoomViewMod
     Button(
         onClick = {
             focus.clearFocus()
-            room.open(host.trim(), email.trim(), password.ifBlank { null }, search, home, playlists, streams, dataStore, player, credentials)
+            room.open(host.trim(), email.trim(), password.ifBlank { null }, search, home, playlists, dataStore, player, credentials)
             password = ""
         },
         enabled = !state.busy && confirmed && host.isNotBlank() && email.isNotBlank() && (password.isNotBlank() || savedProfile),

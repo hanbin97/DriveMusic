@@ -30,21 +30,24 @@ internal class DriveFirebase private constructor(
     class OpenFailure(override val message: String) : Exception(message)
     private class HttpFailure(val status: Int) : Exception()
 
-    suspend fun read() = JSONObject(request(roomUrl()))
+    /** Only the guest slots: reading the whole room would download the queue on every poll. */
+    suspend fun readSlots(): Any = org.json.JSONTokener(request(roomUrl("/slots"))).nextValue()
 
     suspend fun extend(until: Long) {
-        request(roomUrl("/expires"), "PUT", until)
+        request(silent("/expires"), "PUT", until)
         expires = until
     }
 
     suspend fun reply(slot: String, reply: JSONObject) {
-        request(roomUrl("/slots/$slot/reply"), "PUT", reply)
+        request(silent("/slots/$slot/reply"), "PUT", reply)
     }
 
-    /** [entries] are (key, title, quality badge) triples, the playing one first. */
-    suspend fun publishQueue(entries: List<Triple<String, String, String?>>) {
-        if (entries.isEmpty()) request(roomUrl("/queue"), "DELETE")
-        else request(roomUrl("/queue"), "PUT", JSONArray(entries.map { (key, title, quality) -> JSONObject().put("key", key).put("title", title).put("quality", quality) }))
+    /** [entries] are (key, title) pairs, the playing one first. */
+    suspend fun publishQueue(entries: List<Pair<String, String>>) {
+        val queue: Any = if (entries.isEmpty()) JSONObject.NULL
+        else JSONArray(entries.map { (key, title) -> JSONObject().put("key", key).put("title", title) })
+        // Guests watch the small stamp and download the queue only when its number changes.
+        request(silent(""), "PATCH", JSONObject().put("queue", queue).put("stamp/q", System.currentTimeMillis()))
     }
 
     suspend fun close() {
@@ -53,6 +56,9 @@ internal class DriveFirebase private constructor(
     }
 
     private suspend fun roomUrl(path: String = "") = "$database/rooms/$roomId$path.json?auth=${idToken()}"
+
+    // Firebase then answers a write without sending the written data back.
+    private suspend fun silent(path: String) = roomUrl(path) + "&print=silent"
 
     // Firebase ID tokens last an hour, and a room can now outlive that.
     private suspend fun idToken(): String {
@@ -151,6 +157,7 @@ internal class DriveFirebase private constructor(
         private suspend fun request(url: String, method: String = "GET", body: Any? = null, contentType: String = "application/json"): String =
             withContext(Dispatchers.IO) {
                 val connection = URI(url).toURL().openConnection() as HttpURLConnection
+                var reusable = false
                 try {
                     connection.requestMethod = if (method == "PATCH") "POST" else method
                     if (method == "PATCH") connection.setRequestProperty("X-HTTP-Method-Override", "PATCH")
@@ -174,10 +181,12 @@ internal class DriveFirebase private constructor(
                             output.write(buffer, 0, count)
                             count = input.read(buffer)
                         }
+                        reusable = true
                         output.toString("UTF-8")
                     }
                 } finally {
-                    connection.disconnect()
+                    // A fully read answer keeps the connection for the next poll, saving a TLS handshake.
+                    if (!reusable) connection.disconnect()
                 }
             }
     }

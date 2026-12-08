@@ -8,10 +8,7 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.PlaylistRepository
 import com.maxrave.domain.repository.SearchRepository
-import com.maxrave.domain.repository.StreamRepository
-import com.maxrave.domain.utils.MusicVideoType
 import com.maxrave.domain.utils.Resource
-import com.maxrave.simpmusic.viewModel.DriveRequest
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -52,8 +49,6 @@ internal class DriveRoomViewModel : ViewModel() {
     private var popular: JSONObject? = null
     // The playlist a guest is paging through, so each page does not load it again.
     private var openPlaylist: Pair<String, List<Track>>? = null
-    // Checked audio quality of waiting songs: "premium", "normal" or "unknown".
-    private val qualities = mutableMapOf<String, String>()
     private data class SongInfo(val title: String, val artist: String, val duration: String?)
     private val songInfo = linkedMapOf<String, SongInfo>()
     private var stopGuestTracks: (() -> Unit)? = null
@@ -67,7 +62,6 @@ internal class DriveRoomViewModel : ViewModel() {
         search: SearchRepository,
         home: HomeRepository,
         playlists: PlaylistRepository,
-        streams: StreamRepository,
         dataStore: DataStoreManager,
         player: SharedViewModel,
         credentials: DriveRoomCredentials,
@@ -100,17 +94,11 @@ internal class DriveRoomViewModel : ViewModel() {
                 room = client
                 popular = null
                 openPlaylist = null
-                qualities.clear()
                 songInfo.clear()
                 _state.value = RoomState(link = client.link, expires = client.expires)
                 polling = launch {
-                    val checking = launch { checkQualities(client.audioSessionId, streams, dataStore, player) }
-                    try {
-                        poll(client, search, home, playlists, dataStore, player) { token ->
-                            withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
-                        }
-                    } finally {
-                        checking.cancel()
+                    poll(client, search, home, playlists, dataStore, player) { token ->
+                        withContext(Dispatchers.IO) { runCatching { credentials.save(host, email, credential, token) } }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -161,7 +149,9 @@ internal class DriveRoomViewModel : ViewModel() {
         var savedRefreshToken = client.refreshToken
         val attempted = mutableMapOf<String, JSONObject>()
         var pause = roomPollIntervalMs
-        var publishedQueue = emptyList<Triple<String, String, String?>>()
+        // Null until first written, so a reused room does not keep showing an earlier queue.
+        var publishedQueue: List<Pair<String, String>>? = null
+        var lastRequest = 0L
         var endReason = "참여 방이 만료되었습니다."
         while (System.currentTimeMillis() < client.expires) {
             try {
@@ -187,15 +177,10 @@ internal class DriveRoomViewModel : ViewModel() {
                         extendAfter = now + 30_000
                     }
                 }
-                val slots = client.read().opt("slots")
+                val slots = client.readSlots()
                 suspend fun publishQueue() {
-                    val queue = player.driveQueue.value.take(12).mapIndexed { index, it ->
-                        Triple(
-                            it.key,
-                            (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(160),
-                            queueQuality(it, playing = index == 0, client.audioSessionId, player),
-                        )
-                    }
+                    val entries = player.driveQueue.value
+                    val queue = entries.map { it.key to (it.track?.title ?: it.displayTitle ?: "곡 정보 확인 중").take(80) }
                     if (queue != publishedQueue) {
                         client.publishQueue(queue)
                         publishedQueue = queue
@@ -261,12 +246,19 @@ internal class DriveRoomViewModel : ViewModel() {
                         }.put("seq", seq).also { attempted[slot] = it }
                     client.reply(slot, reply)
                     attempted.remove(slot)
+                    lastRequest = System.currentTimeMillis()
                 }
+                guests.forEach { (slot, guest) -> trimReply(client, slot, guest) }
                 if (client.refreshToken != savedRefreshToken) {
                     savedRefreshToken = client.refreshToken
                     saveRefreshToken(savedRefreshToken)
                 }
-                pause = roomPollIntervalMs
+                // Poll less often while nobody is asking for anything.
+                pause = when {
+                    System.currentTimeMillis() - lastRequest < 60_000 -> roomPollIntervalMs
+                    _state.value.count > 0 -> 2 * roomPollIntervalMs
+                    else -> 3 * roomPollIntervalMs
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -288,56 +280,20 @@ internal class DriveRoomViewModel : ViewModel() {
         }
     }
 
-    /** The badge guests see: the playing song's actual format, or what the check found for a waiting one. */
-    private fun queueQuality(request: DriveRequest, playing: Boolean, room: String, player: SharedViewModel): String? {
-        if (playing) {
-            val keys = if (request.room == null) {
-                // The host's own entry plays under either, depending on whether it is downloaded.
-                setOf(request.videoId, DriveGuestAudio.hostKey(request.videoId))
-            } else {
-                setOf(DriveGuestAudio.key(room, request.videoId))
-            }
-            val itag = player.format.replayCache.lastOrNull()?.takeIf { it.videoId in keys }?.itag
-            if (itag != null) return badge(itag)
+    /** Drops the lists of an answer its guest has had time to read, or every poll downloads them again. */
+    private suspend fun trimReply(client: DriveFirebase, slot: String, guest: JSONObject) {
+        val request = guest.optJSONObject("request") ?: return
+        val reply = guest.optJSONObject("reply") ?: return
+        if (!reply.has("songs") && !reply.has("playlists")) return
+        if (reply.optInt("seq") != request.optInt("seq")) return
+        if (System.currentTimeMillis() - request.optLong("at") < 40_000) return
+        try {
+            client.reply(slot, JSONObject().put("seq", reply.getInt("seq")).put("message", reply.optString("message")))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The guest asked something new in the meantime; that answer replaces this one anyway.
         }
-        return when (val checked = qualities[checkKey(request)]) {
-            null -> "checking"
-            "unknown" -> null
-            else -> checked
-        }
-    }
-
-    private fun checkKey(request: DriveRequest) = "${request.room == null}:${request.videoId}"
-
-    private fun badge(itag: Int) = when (driveAudioQuality(itag, null)) {
-        DriveAudioQuality.Premium -> "premium"
-        DriveAudioQuality.Low -> "low"
-        else -> "normal"
-    }
-
-    /** Looks up waiting songs one at a time, so the checks never crowd out playback. */
-    private suspend fun checkQualities(room: String, streams: StreamRepository, dataStore: DataStoreManager, player: SharedViewModel) {
-        while (true) {
-            val next = player.driveQueue.value.take(12).drop(1).firstOrNull { checkKey(it) !in qualities }
-            if (next != null) {
-                qualities[checkKey(next)] = try {
-                    withTimeoutOrNull(45_000) { checkQuality(next, room, streams, dataStore) } ?: "unknown"
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    "unknown"
-                }
-            }
-            delay(1_000)
-        }
-    }
-
-    private suspend fun checkQuality(request: DriveRequest, room: String, streams: StreamRepository, dataStore: DataStoreManager): String {
-        // The same lookup the queue plays through. A download of the host's keeps its own format instead,
-        // but telling the two apart is not worth it for a badge that corrects itself once the song plays.
-        val key = DriveGuestAudio.key(room, request.videoId)
-        streams.getStream(dataStore, key, isDownloading = false, isVideo = false).firstOrNull() ?: return "unknown"
-        return streams.getNewFormat(key).firstOrNull()?.itag?.let(::badge) ?: "unknown"
     }
 
     private suspend fun answer(
@@ -360,9 +316,7 @@ internal class DriveRoomViewModel : ViewModel() {
                     val songs = result.data.orEmpty()
                     val results = JSONArray()
                     songs.asSequence().filter { it.videoId.matches(videoId) }.take(12).forEach {
-                        // The song search lists catalogue tracks, so only a stated video type counts against one.
-                        val expected = if (MusicVideoType.isVideoSong(it.videoType)) "normal" else "premium"
-                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration, expected))
+                        results.put(song(it.videoId, it.title.orEmpty(), it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
                     }
                     response(if (results.length() == 0) "검색 결과가 없습니다." else "검색 결과").put("songs", results)
                 }
@@ -401,12 +355,7 @@ internal class DriveRoomViewModel : ViewModel() {
         val tracks = playlistTracks(id, playlists) ?: return response("수록곡을 불러오지 못했습니다. 다시 시도하세요.")
         val page = JSONArray()
         tracks.drop(offset).take(12).forEach {
-            val expected = when {
-                MusicVideoType.isAudio(it.videoType) -> "premium"
-                MusicVideoType.isVideoSong(it.videoType) -> "normal"
-                else -> null
-            }
-            page.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration, expected))
+            page.put(song(it.videoId, it.title, it.artists.orEmpty().joinToString(", ") { a -> a.name }, it.duration))
         }
         return response(if (page.length() == 0) "표시할 수 있는 곡이 없습니다." else "수록곡")
             .put("songs", page)
@@ -458,16 +407,14 @@ internal class DriveRoomViewModel : ViewModel() {
 
     private fun response(message: String) = JSONObject().put("message", message)
 
-    /** [expected] is the quality guessed from the kind of upload, before anything is looked up. */
-    private fun song(id: String, title: String, artist: String, duration: String?, expected: String? = null): JSONObject {
+    private fun song(id: String, title: String, artist: String, duration: String?): JSONObject {
         val shortTitle = title.take(160)
         if (shortTitle.isNotBlank()) {
             // Kept for the host's own queue, which guests do not receive.
             songInfo[id] = SongInfo(shortTitle, artist.take(120), duration)
             if (songInfo.size > 200) songInfo.remove(songInfo.keys.first())
         }
-        // JSONObject leaves out a null value.
-        return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120)).put("quality", expected)
+        return JSONObject().put("id", id).put("title", shortTitle).put("artist", artist.take(120))
     }
 
     override fun onCleared() {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
@@ -94,6 +98,8 @@ internal data class DriveSong(
     val artist: String? = null,
     val duration: String? = null,
     val artwork: String? = null,
+    /** The queue entry's name; empty outside the queue. */
+    val key: String = "",
 )
 
 internal data class DriveHomeUi(
@@ -108,6 +114,8 @@ internal data class DriveHomeUi(
     val hasMedia: Boolean,
     val canSkip: Boolean,
     val pending: List<DriveSong>,
+    /** The playing entry, when [pending] does not contain it. */
+    val playingKey: String?,
     val canClear: Boolean,
     val error: String?,
 )
@@ -120,6 +128,8 @@ internal class DriveHomeActions(
     val playPause: () -> Unit,
     val next: () -> Unit,
     val clear: () -> Unit,
+    val remove: (key: String) -> Unit,
+    val move: (key: String, afterKey: String) -> Unit,
 )
 
 @Composable
@@ -207,7 +217,13 @@ private fun DriveSongRow(
 
 @Composable
 internal fun DriveHomeContent(ui: DriveHomeUi, actions: DriveHomeActions, onArtworkLoaded: (coil3.Image) -> Unit = {}) {
+    val listState = rememberLazyListState()
+    // The first queue entry cannot move; it is in the list only while nothing from the queue plays yet.
+    val locked = if (ui.playingKey == null) 1 else 0
+    val reorder = rememberDriveReorder(ui.pending, ui.playingKey, locked, listState, actions.move)
+    val pending = reorder.songs
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, top = 12.dp, end = 18.dp, bottom = DriveNavSpace),
     ) {
@@ -291,15 +307,41 @@ internal fun DriveHomeContent(ui: DriveHomeUi, actions: DriveHomeActions, onArtw
             }
         }
         // One card drawn row by row, so a long queue stays lazy.
-        itemsIndexed(ui.pending) { index, song ->
+        itemsIndexed(pending, key = { _, song -> song.key }) { index, song ->
             val top = if (index == 0) 16.dp else 0.dp
-            val bottom = if (index == ui.pending.lastIndex) 16.dp else 0.dp
+            val bottom = if (index == pending.lastIndex) 16.dp else 0.dp
+            val dragged = song.key == reorder.draggedKey
             DriveSongRow(
                 song,
-                Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(Color.White.copy(alpha = 0.08f))
-                    .padding(horizontal = 12.dp),
+                (if (dragged) Modifier.zIndex(1f).graphicsLayer { translationY = reorder.offset } else Modifier)
+                    .clip(RoundedCornerShape(top, top, bottom, bottom))
+                    .background(if (dragged) Color(0xFF3A4757) else Color.White.copy(alpha = 0.08f))
+                    .padding(start = 12.dp),
                 number = index + 1,
-            )
+            ) {
+                if (index >= locked) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { actions.remove(song.key) }, modifier = Modifier.size(40.dp)) {
+                            Text("✕", color = DriveMuted, style = MaterialTheme.typography.titleMedium)
+                        }
+                        Box(
+                            Modifier.size(44.dp).pointerInput(song.key) {
+                                detectDragGestures(
+                                    onDragStart = { reorder.start(song.key) },
+                                    onDragEnd = { reorder.finish(true) },
+                                    onDragCancel = { reorder.finish(false) },
+                                ) { change, amount ->
+                                    change.consume()
+                                    reorder.drag(amount.y)
+                                }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("≡", color = Color.White, style = MaterialTheme.typography.titleLarge) }
+                    }
+                } else {
+                    Spacer(Modifier.width(12.dp))
+                }
+            }
         }
     }
 }

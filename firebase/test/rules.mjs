@@ -96,9 +96,13 @@ await expect(200, "song request transmitted", `${slot}/request`, guest, "PUT", {
 await expect(200, "host publishes keyed queue", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song" }]);
 await expect(401, "queue entry rejects other fields", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", extra: true }]);
 await expect(401, "queue entry needs a valid key", `${room}/queue`, host, "PUT", [{ key: "bad", title: "Song" }]);
-await expect(200, "host publishes a quality badge", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "checking" }]);
-await expect(200, "host publishes the low tier", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "low" }]);
-await expect(401, "queue rejects an unknown quality", `${room}/queue`, host, "PUT", [{ key: "0123abcd", title: "Song", quality: "best" }]);
+const long = Array.from({ length: 100 }, (_, i) => ({ key: i.toString(16).padStart(8, "0"), title: "Song" }));
+await expect(200, "host publishes a hundred songs with its stamp", room, host, "PATCH", { queue: long, "stamp/q": 1 });
+await expect(401, "queue stops at a hundred songs", `${room}/queue/100`, host, "PUT", long[0]);
+await expect(200, "guest reads the stamp", `${room}/stamp`, guest);
+await expect(401, "guest cannot write the stamp", `${room}/stamp/q`, guest, "PUT", 2);
+await expect(200, "host reads only the slots", `${room}/slots`, host);
+await expect(200, "host empties the queue", room, host, "PATCH", { queue: null, "stamp/q": 2 });
 const answered = seq => expect(200, "host answers queue edit", `${slot}/reply`, host, "PUT", { seq, message: "ok" });
 await answered(2);
 await setTimeout(3100);
@@ -117,8 +121,8 @@ await expect(200, "host replies with playlists", `${slot}/reply`, host, "PUT", {
 await setTimeout(3100);
 await expect(401, "bad playlist page rejected", `${slot}/request`, guest, "PUT", { ...search, seq: 6, kind: "tracks", value: "VLPL0123456789" });
 await expect(200, "playlist page accepted", `${slot}/request`, guest, "PUT", { ...search, seq: 6, kind: "tracks", value: "VLPL0123456789:12" });
-await expect(401, "song rejects an unknown quality", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "", quality: "checking" }] });
-await expect(200, "host replies with a page", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", more: true, songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "", quality: "premium" }] });
+await expect(401, "song rejects other fields", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "", quality: "checking" }] });
+await expect(200, "host replies with a page", `${slot}/reply`, host, "PUT", { seq: 6, message: "ok", more: true, songs: [{ id: "dQw4w9WgXcQ", title: "Song", artist: "" }] });
 await setTimeout(3100);
 await expect(401, "add all needs a playlist ID", `${slot}/request`, guest, "PUT", { ...search, seq: 7, kind: "addall", value: "a/b" });
 await expect(200, "add all accepted", `${slot}/request`, guest, "PUT", { ...search, seq: 7, kind: "addall", value: "VLPL0123456789" });

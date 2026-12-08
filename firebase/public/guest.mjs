@@ -1,4 +1,4 @@
-import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, qualityLabel, requestDelay, safePlaylists, safeQueue, safeSongs } from "./room.mjs?v=5";
+import { databaseOrigin, inviteId, makeRequest, pending, previewUrl, requestDelay, safePlaylists, safeQueue, safeSongs } from "./room.mjs?v=7";
 
 const find = id => document.getElementById(id);
 const connection = find("connection");
@@ -28,6 +28,9 @@ let session;
 let active = false;
 let busy = false;
 let queueShown = "";
+// The last downloaded queue, with the stamp number it belongs to.
+let queueData = { q: undefined, list: null };
+let queueOpen = false;
 let dragging = false;
 let closePreview = () => {};
 let previewing;
@@ -40,16 +43,6 @@ function setControls() {
     // Listening to a preview does not talk to the host, so it never has to wait.
     element.disabled = element.className !== "preview" && (!active || busy);
   }
-}
-
-// A dashed badge is a guess from the kind of upload; a filled one was looked up by the host.
-function addBadge(parent, quality, expected = false) {
-  const label = qualityLabel(quality, expected);
-  if (!label) return;
-  const badge = document.createElement("i");
-  badge.className = `badge ${quality}${expected ? " expected" : ""}`;
-  badge.textContent = label;
-  parent.append(badge);
 }
 
 async function json(url, method = "GET", body) {
@@ -143,7 +136,9 @@ async function connect() {
     try { await waitForReply(snapshot.value.request.seq); }
     catch (error) { status.textContent = error.message; }
     finally { busy = false; }
-  } else if (snapshot.value?.reply) {
+  } else if (snapshot.value?.reply && (snapshot.value.reply.songs || snapshot.value.reply.playlists ||
+      !["search", "playlists"].includes(snapshot.value.request?.kind))) {
+    // The host drops old result lists, so a late reload has nothing to restore.
     // Playlist pages and additions belong to a screen that a reload has closed.
     if (!["tracks", "addall"].includes(snapshot.value.request?.kind)) show(snapshot.value.reply, snapshot.value.request);
   }
@@ -151,21 +146,36 @@ async function connect() {
 }
 
 async function refreshQueue() {
+  let waited = 0;
   while (active) {
-    try {
-      if (!document.hidden) await loadQueue();
-    } catch {
-      // A temporary connection error preserves the last visible queue.
+    // Looked at less often while the queue is not on screen: only its tab count shows then.
+    if (!document.hidden && (queueOpen || waited >= 12000 || queueData.q === undefined)) {
+      waited = 0;
+      try {
+        await loadQueue();
+      } catch {
+        // A temporary connection error preserves the last visible queue.
+      }
     }
-    await sleep(2000);
+    await sleep(3000);
+    waited += 3000;
   }
 }
 
+// Only the small stamp is read each time; the queue is downloaded when its number has changed.
 async function loadQueue(force = false) {
-  const result = await db("queue");
+  const stamp = await db("stamp");
+  if (!stamp.ok) return;
+  const next = { ...queueData, q: stamp.value?.q ?? null };
+  if (force || next.q !== queueData.q) {
+    const list = await db("queue");
+    if (!list.ok) return;
+    next.list = list.value;
+  }
   // Redrawing would pull the row out from under a finger, or undo a move still being sent.
-  if (!result.ok || dragging || (busy && !force)) return;
-  const entries = safeQueue(result.value);
+  if (dragging || (busy && !force)) return;
+  queueData = next;
+  const entries = safeQueue(next.list);
   const signature = JSON.stringify(entries);
   if (!force && signature === queueShown) return;
   queueShown = signature;
@@ -191,13 +201,10 @@ function renderQueue(entries) {
     }
     row.setAttribute("data-key", entry.key);
     // The first entry is the one playing now: it stays where it is.
-    if (index === 0 || entry.quality) {
-      const info = document.createElement("small");
-      info.textContent = index === 0 ? "재생 중" : "";
-      addBadge(info, entry.quality);
-      title.append(info);
-    }
     if (index === 0) {
+      const info = document.createElement("small");
+      info.textContent = "재생 중";
+      title.append(info);
       row.append(title);
       return row;
     }
@@ -240,23 +247,34 @@ function startDrag(event, row) {
     return box.top + box.height / 2;
   };
   row.classList.add("dragging");
-  const follow = move => {
-    if (move.pointerId !== event.pointerId) return;
+  let pointer = event.clientY;
+  const place = y => {
     // The first row is the playing one and nothing goes above it.
-    while (row.previousElementSibling?.previousElementSibling && move.clientY < middle(row.previousElementSibling)) {
+    while (row.previousElementSibling?.previousElementSibling && y < middle(row.previousElementSibling)) {
       queueList.insertBefore(row.previousElementSibling, row.nextElementSibling);
     }
-    while (row.nextElementSibling && move.clientY > middle(row.nextElementSibling)) {
+    while (row.nextElementSibling && y > middle(row.nextElementSibling)) {
       queueList.insertBefore(row.nextElementSibling, row);
     }
-    if (move.clientY < 60) window.scrollBy(0, -12);
-    if (move.clientY > window.innerHeight - 100) window.scrollBy(0, 12);
   };
+  const follow = move => {
+    if (move.pointerId !== event.pointerId) return;
+    pointer = move.clientY;
+    place(pointer);
+  };
+  // Keeps scrolling while the row is held near an edge, so a long queue can be crossed.
+  const scroller = setInterval(() => {
+    const step = pointer < 70 ? -14 : pointer > window.innerHeight - 110 ? 14 : 0;
+    if (!step) return;
+    window.scrollBy(0, step);
+    place(pointer);
+  }, 30);
   const finish = end => {
     if (end.pointerId !== event.pointerId) return;
     window.removeEventListener("pointermove", follow);
     window.removeEventListener("pointerup", finish);
     window.removeEventListener("pointercancel", finish);
+    clearInterval(scroller);
     row.classList.remove("dragging");
     dragging = false;
     if (end.type === "pointercancel") queueList.replaceChildren(...original);
@@ -331,7 +349,6 @@ function songRow(song, notice) {
   const artist = document.createElement("small");
   title.textContent = song.title;
   artist.textContent = song.artist || "";
-  addBadge(artist, song.quality, true);
   title.append(artist);
   const listen = document.createElement("button");
   listen.type = "button";
@@ -495,6 +512,8 @@ more.onclick = () => void submit("tracks", `${openedList}:${loadedTracks}`, libr
 
 function selectTab(name) {
   closePreview();
+  queueOpen = name === "queue";
+  if (queueOpen && active) void loadQueue().catch(() => {});
   for (const tab of ["search", "library", "queue"]) {
     find(`panel-${tab}`).hidden = tab !== name;
     find(`tab-${tab}`).setAttribute("aria-pressed", String(tab === name));

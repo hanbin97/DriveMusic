@@ -2,6 +2,9 @@ package com.maxrave.simpmusic.viewModel
 
 import kotlin.random.Random
 
+/** The most songs the Playmate queue holds, the playing one included. */
+internal const val MAX_DRIVE_QUEUE = 100
+
 /** Names one queue entry for guests; the same song can be queued twice. */
 internal fun newDriveKey(): String = Random.nextBytes(4).joinToString("") { it.toUByte().toString(16).padStart(2, '0') }
 
